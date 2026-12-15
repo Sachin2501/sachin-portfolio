@@ -240,7 +240,7 @@ export const AdminAuthModal = ({
       const result = await resetPassword({
         identifier: identifier.trim(),
         email: email.trim(),
-        recoveryKey: recoveryKey.trim() || 'sachin2026',
+        recoveryKey: recoveryKey.trim(),
         newPassword,
       });
 
@@ -276,33 +276,6 @@ export const AdminAuthModal = ({
     } else if (res?.error) {
       setErrorMessage(res.error);
     }
-  };
-
-  // Master Access One-Click Bypass
-  const handleMasterBypass = async () => {
-    try {
-      const res = await fetch(buildApiUrl('/api/auth/verify'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: 'admin123' }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.token) {
-          localStorage.setItem('portfolio_admin_token', data.token);
-        }
-        if (data.user) {
-          localStorage.setItem('portfolio_admin_user', JSON.stringify(data.user));
-        }
-      } else {
-        localStorage.setItem('portfolio_admin_token', 'master_bypass_session_active');
-      }
-    } catch {
-      localStorage.setItem('portfolio_admin_token', 'master_bypass_session_active');
-    }
-    setDevAdminBypass(true);
-    showToast?.('Master Admin Access Enabled!');
-    onClose();
   };
 
   return (
@@ -437,9 +410,6 @@ export const AdminAuthModal = ({
                   autoComplete="current-password"
                   required
                 />
-              </div>
-              <div className="auth-field-hint">
-                Pre-seeded admin: <code>admin</code> / <code>admin123</code>
               </div>
             </div>
 
@@ -677,7 +647,7 @@ export const AdminAuthModal = ({
             <div className="auth-info-banner">
               <HelpCircle size={16} className="text-cyan-400" />
               <span>
-                Verify your registered username & email, or use the master recovery passcode (<code>sachin2026</code>) to set a new password.
+                Enter your username/email along with the server-configured recovery key (<code>ADMIN_RECOVERY_KEY</code>) to set a new password.
               </span>
             </div>
 
@@ -709,6 +679,23 @@ export const AdminAuthModal = ({
                   value={forgotForm.email}
                   onChange={(e) =>
                     setForgotForm({ ...forgotForm, email: e.target.value })
+                  }
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="auth-form-field">
+              <label htmlFor="rst-recovery-key">Server Recovery Key</label>
+              <div className="auth-input-wrapper">
+                <KeyRound size={16} className="auth-input-icon" />
+                <input
+                  id="rst-recovery-key"
+                  type="password"
+                  placeholder="Enter ADMIN_RECOVERY_KEY"
+                  value={forgotForm.recoveryKey}
+                  onChange={(e) =>
+                    setForgotForm({ ...forgotForm, recoveryKey: e.target.value })
                   }
                   required
                 />

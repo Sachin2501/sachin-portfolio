@@ -12,9 +12,16 @@ export const ResumeModal = ({ isOpen, onClose }) => {
     profileConfig?.resume?.fileUrl ||
     profileConfig?.fileUrl ||
     profileConfig?.resumeUrl;
+  const isMediaProxyResume =
+    typeof customResumeUrl === 'string' &&
+    customResumeUrl.includes('/api/profile/media/resumeUrl') &&
+    profileConfig?.resume?.fileType !== 'image' &&
+    profileConfig?.fileType !== 'image';
+
   const isCustomPdf =
     profileConfig?.resume?.fileType === 'pdf' ||
     profileConfig?.fileType === 'pdf' ||
+    isMediaProxyResume ||
     (customResumeUrl &&
       (customResumeUrl.toLowerCase().endsWith('.pdf') ||
         customResumeUrl.toLowerCase().includes('.pdf?') ||
@@ -78,8 +85,7 @@ export const ResumeModal = ({ isOpen, onClose }) => {
     // Open directly in full interactive multi-page PDF Viewer unless a custom image URL was set
     if (
       customResumeUrl &&
-      !customResumeUrl.toLowerCase().endsWith('.pdf') &&
-      !customResumeUrl.startsWith('data:application/pdf') &&
+      !isCustomPdf &&
       customResumeUrl !== '/sachin_kumar_cv.pdf' &&
       customResumeUrl !== '/certificates/resume.pdf'
     ) {
@@ -87,7 +93,7 @@ export const ResumeModal = ({ isOpen, onClose }) => {
     } else {
       setViewMode('pdf');
     }
-  }, [isOpen, customResumeUrl]);
+  }, [isOpen, customResumeUrl, isCustomPdf]);
 
   useEffect(() => {
     const handleKeyDown = (e) => {

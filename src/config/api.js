@@ -1,21 +1,22 @@
 // Centralized API configuration
-// Always resolves /api/* requests against the same-origin Express / Vercel Serverless backend
-// so external sleeping Render URLs in VITE_API_BASE_URL never cause "Failed to fetch" errors.
+// Uses VITE_API_BASE_URL when configured for split Vercel deployments (ignoring legacy onrender.com URLs),
+// otherwise resolves /api/* requests against the same-origin Express / Vercel Serverless backend.
 
-export const API_BASE_URL = '';
+const rawEnvBase = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+export const API_BASE_URL = /^https?:\/\/[^/]*onrender\.com$/i.test(rawEnvBase) ? '' : rawEnvBase;
 
 export const buildApiUrl = (endpoint) => {
-  if (!endpoint) return '/api';
+  if (!endpoint) return API_BASE_URL ? `${API_BASE_URL}/api` : '/api';
   const raw = String(endpoint).trim();
   const stripped = raw.replace(/^https?:\/\/[^/]*onrender\.com/i, '');
   if (stripped.startsWith('http://') || stripped.startsWith('https://')) {
     return stripped;
   }
-  return stripped.startsWith('/') ? stripped : `/${stripped}`;
+  const normalizedPath = stripped.startsWith('/') ? stripped : `/${stripped}`;
+  return API_BASE_URL ? `${API_BASE_URL}${normalizedPath}` : normalizedPath;
 };
 
 export const apiFetch = (endpoint, options = {}) => {
   const url = buildApiUrl(endpoint);
   return fetch(url, options);
 };
-

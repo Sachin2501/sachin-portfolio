@@ -69,8 +69,6 @@ export const AdminControlPanel = ({ onNavigateToFrontend }) => {
     addCertification,
     updateCertification,
     deleteCertification,
-    migrateCertificates,
-    bulkUploadCertificates,
     addEducation,
     updateEducation,
     deleteEducation,
@@ -201,12 +199,6 @@ export const AdminControlPanel = ({ onNavigateToFrontend }) => {
   });
 
   const [confirmDeleteCertId, setConfirmDeleteCertId] = useState(null);
-  const [isMigratingCerts, setIsMigratingCerts] = useState(false);
-  const [isBulkUploadPanelOpen, setIsBulkUploadPanelOpen] = useState(false);
-  const [isBulkUploadingCerts, setIsBulkUploadingCerts] = useState(false);
-  const [bulkUploadLimit, setBulkUploadLimit] = useState('');
-  const [bulkUploadReport, setBulkUploadReport] = useState(null);
-  const [confirmRunBulkUpload, setConfirmRunBulkUpload] = useState(false);
   const [resumeRawFile, setResumeRawFile] = useState(null);
   const [isUploadingResume, setIsUploadingResume] = useState(false);
   const [isDeletingResume, setIsDeletingResume] = useState(false);
@@ -424,10 +416,6 @@ export const AdminControlPanel = ({ onNavigateToFrontend }) => {
   useEffect(() => {
     fetchBackendData();
     fetchContactMessages();
-    const interval = setInterval(() => {
-      fetchBackendData();
-    }, 5000);
-    return () => clearInterval(interval);
   }, [fetchBackendData, fetchContactMessages]);
 
   // Refresh portfolio data, contact messages, and audit logs immediately when switching tabs
@@ -449,7 +437,7 @@ export const AdminControlPanel = ({ onNavigateToFrontend }) => {
   useEffect(() => {
     if (!profileConfig) return;
     const cleanMedia = (val, fallback) =>
-      typeof val === 'string' && val.includes('/api/profile/media/') ? fallback : val || fallback;
+      typeof val === 'string' && val.trim() ? val.trim() : fallback;
     const nextHero = cleanMedia(profileConfig.heroImage, personalInfo.heroImage);
     const nextAbout = cleanMedia(profileConfig.aboutImage, personalInfo.aboutImage);
     const nextLogo = cleanMedia(profileConfig.logoImage, personalInfo.logoImage);
@@ -788,74 +776,6 @@ export const AdminControlPanel = ({ onNavigateToFrontend }) => {
       showToast('Failed to delete certification: ' + err.message, true);
     } finally {
       setIsSubmitting(false);
-    }
-  };
-
-  const handleMigrateCertificates = async () => {
-    if (!requireAdminAuth('migrate legacy certificates')) return;
-    setIsMigratingCerts(true);
-    try {
-      const res = await migrateCertificates();
-      showToast(
-        res?.message ||
-          `Migration finished: ${res?.updatedCount ?? 0} updated, ${res?.skippedCount ?? 0} skipped.`
-      );
-      await refreshPortfolioData();
-      fetchBackendData();
-    } catch (err) {
-      showToast('Migration error: ' + err.message, true);
-    } finally {
-      setIsMigratingCerts(false);
-    }
-  };
-
-  const handlePreviewBulkUploadCerts = async () => {
-    if (!requireAdminAuth('preview bulk upload of old certificates')) return;
-    setIsBulkUploadingCerts(true);
-    setConfirmRunBulkUpload(false);
-    try {
-      const parsedLimit =
-        bulkUploadLimit && String(bulkUploadLimit).trim() !== ''
-          ? Number(bulkUploadLimit)
-          : undefined;
-      const report = await bulkUploadCertificates({
-        dryRun: true,
-        limit: parsedLimit,
-      });
-      setBulkUploadReport(report);
-      showToast(
-        `Dry-run preview complete: ${report?.wouldUpload ?? 0} ready to upload, ${report?.skipped ?? 0} skipped, ${report?.failed ?? 0} failed.`
-      );
-    } catch (err) {
-      showToast('Bulk upload preview error: ' + err.message, true);
-    } finally {
-      setIsBulkUploadingCerts(false);
-    }
-  };
-
-  const handleExecuteBulkUploadCerts = async () => {
-    if (!requireAdminAuth('run bulk upload of old certificates to Cloudinary')) return;
-    setIsBulkUploadingCerts(true);
-    try {
-      const parsedLimit =
-        bulkUploadLimit && String(bulkUploadLimit).trim() !== ''
-          ? Number(bulkUploadLimit)
-          : undefined;
-      const report = await bulkUploadCertificates({
-        dryRun: false,
-        limit: parsedLimit,
-      });
-      setBulkUploadReport(report);
-      setConfirmRunBulkUpload(false);
-      showToast(
-        `Bulk upload finished: ${report?.uploaded ?? 0} uploaded to Cloudinary, ${report?.skipped ?? 0} skipped, ${report?.failed ?? 0} failed.`
-      );
-      await refreshPortfolioData();
-      fetchBackendData();
-    } catch (err) {
-      showToast('Bulk upload error: ' + err.message, true);
-    } finally {
-      setIsBulkUploadingCerts(false);
     }
   };
 
@@ -2138,302 +2058,7 @@ export const AdminControlPanel = ({ onNavigateToFrontend }) => {
                     Add, edit, preview PDF/Image, and delete credentials across Web Dev, AI &amp; ML, ISRO, Internships, and Other categories.
                   </p>
                 </div>
-                <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => {
-                      if (!requireAdminAuth('open bulk upload tool')) return;
-                      setIsBulkUploadPanelOpen((prev) => !prev);
-                    }}
-                    disabled={isBulkUploadingCerts || isSubmitting}
-                    title="Move old local/external certificate files (PDF, JPG, PNG, WEBP) to Cloudinary portfolio/certificates and update MongoDB"
-                  >
-                    <RefreshCw size={14} className={isBulkUploadingCerts ? 'spin' : ''} />
-                    <span>Bulk Upload Old Certificates to Cloudinary</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={handleMigrateCertificates}
-                    disabled={isMigratingCerts || isBulkUploadingCerts || isSubmitting}
-                    title="Idempotent migration: fills in publicId, resourceType, fileUrl & fileType for legacy Cloudinary URLs"
-                  >
-                    <RefreshCw size={14} className={isMigratingCerts ? 'spin' : ''} />
-                    <span>{isMigratingCerts ? 'Migrating...' : 'Migrate Legacy Cloudinary URLs'}</span>
-                  </button>
-                </div>
               </div>
-
-              {/* Two-Step Bulk Upload Old Certificates to Cloudinary Panel */}
-              {isBulkUploadPanelOpen && (
-                <div
-                  className="admin-card-form"
-                  style={{
-                    marginBottom: '1.5rem',
-                    border: '1px solid rgba(56, 189, 248, 0.35)',
-                    background: 'rgba(15, 23, 42, 0.75)',
-                  }}
-                >
-                  <div
-                    className="form-header-bar"
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      flexWrap: 'wrap',
-                      gap: '0.75rem',
-                    }}
-                  >
-                    <div>
-                      <h3 className="form-legend" style={{ marginBottom: '0.25rem' }}>
-                        <RefreshCw size={16} className={isBulkUploadingCerts ? 'spin text-accent' : 'text-accent'} />{' '}
-                        One-Time Bulk Upload: Old Certificates &rarr; Cloudinary (<code>portfolio/certificates</code>)
-                      </h3>
-                      <p style={{ fontSize: '0.82rem', opacity: 0.8, margin: 0 }}>
-                        Step 1: Run <strong>Preview (dry run)</strong> to inspect which certificates will be uploaded without changing MongoDB. Step 2: Confirm and click <strong>Run Upload</strong>.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        setIsBulkUploadPanelOpen(false);
-                        setConfirmRunBulkUpload(false);
-                      }}
-                      disabled={isBulkUploadingCerts}
-                    >
-                      Close Panel
-                    </button>
-                  </div>
-
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      gap: '0.75rem',
-                      alignItems: 'flex-end',
-                      marginTop: '0.85rem',
-                      marginBottom: '1rem',
-                    }}
-                  >
-                    <div className="form-group" style={{ marginBottom: 0, minWidth: '170px' }}>
-                      <label style={{ fontSize: '0.78rem' }}>Optional Batch Limit</label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="200"
-                        placeholder="All eligible"
-                        value={bulkUploadLimit}
-                        onChange={(e) => setBulkUploadLimit(e.target.value)}
-                        disabled={isBulkUploadingCerts}
-                        style={{ padding: '0.45rem 0.65rem', fontSize: '0.85rem' }}
-                      />
-                    </div>
-
-                    {/* Step 1: Preview (Dry Run) */}
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={handlePreviewBulkUploadCerts}
-                      disabled={isBulkUploadingCerts}
-                    >
-                      <Eye size={14} />
-                      <span>
-                        {isBulkUploadingCerts && (!bulkUploadReport || bulkUploadReport.dryRun)
-                          ? 'Running Preview (Dry Run)...'
-                          : '1. Preview (dry run)'}
-                      </span>
-                    </button>
-
-                    {/* Step 2: Run Upload (requires Preview first + confirmation) */}
-                    {bulkUploadReport && !confirmRunBulkUpload && (
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={() => setConfirmRunBulkUpload(true)}
-                        disabled={
-                          isBulkUploadingCerts ||
-                          (bulkUploadReport.dryRun && (bulkUploadReport.wouldUpload || 0) === 0)
-                        }
-                        title={
-                          bulkUploadReport.dryRun && (bulkUploadReport.wouldUpload || 0) === 0
-                            ? 'No eligible certificates ready to upload'
-                            : 'Proceed to confirm live upload to Cloudinary'
-                        }
-                      >
-                        <CheckCircle2 size={14} />
-                        <span>2. Run Upload ({bulkUploadReport.wouldUpload ?? bulkUploadReport.eligible ?? 0} Ready)</span>
-                      </button>
-                    )}
-
-                    {bulkUploadReport && confirmRunBulkUpload && (
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '0.5rem',
-                          padding: '0.4rem 0.75rem',
-                          borderRadius: '8px',
-                          background: 'rgba(245, 158, 11, 0.14)',
-                          border: '1px solid rgba(245, 158, 11, 0.45)',
-                        }}
-                      >
-                        <span style={{ fontSize: '0.82rem', color: '#fbbf24', fontWeight: 600 }}>
-                          Confirm uploading {bulkUploadReport.wouldUpload ?? bulkUploadReport.eligible ?? 0} file(s) to Cloudinary &amp; updating MongoDB?
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          onClick={handleExecuteBulkUploadCerts}
-                          disabled={isBulkUploadingCerts}
-                        >
-                          {isBulkUploadingCerts ? 'Uploading to Cloudinary...' : 'Confirm & Run Upload'}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => setConfirmRunBulkUpload(false)}
-                          disabled={isBulkUploadingCerts}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Summary Metrics & Per-Document Results Table */}
-                  {bulkUploadReport && (
-                    <div style={{ marginTop: '0.75rem' }}>
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          gap: '0.6rem',
-                          marginBottom: '0.9rem',
-                        }}
-                      >
-                        <span className="status-pill" style={{ background: 'rgba(148, 163, 184, 0.16)', color: '#e2e8f0' }}>
-                          Mode: <strong>{bulkUploadReport.dryRun ? 'DRY RUN (Preview Only)' : 'LIVE UPLOAD'}</strong>
-                        </span>
-                        <span className="status-pill" style={{ background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8' }}>
-                          Total Checked: <strong>{bulkUploadReport.totalChecked ?? 0}</strong>
-                        </span>
-                        <span className="status-pill" style={{ background: 'rgba(99, 102, 241, 0.15)', color: '#818cf8' }}>
-                          Eligible: <strong>{bulkUploadReport.eligible ?? 0}</strong>
-                        </span>
-                        {bulkUploadReport.dryRun ? (
-                          <span className="status-pill" style={{ background: 'rgba(59, 130, 246, 0.18)', color: '#60a5fa' }}>
-                            Would Upload: <strong>{bulkUploadReport.wouldUpload ?? 0}</strong>
-                          </span>
-                        ) : (
-                          <span className="status-pill" style={{ background: 'rgba(34, 197, 94, 0.18)', color: '#4ade80' }}>
-                            Uploaded: <strong>{bulkUploadReport.uploaded ?? 0}</strong>
-                          </span>
-                        )}
-                        <span className="status-pill" style={{ background: 'rgba(234, 179, 8, 0.16)', color: '#facc15' }}>
-                          Skipped: <strong>{bulkUploadReport.skipped ?? 0}</strong>
-                        </span>
-                        <span
-                          className="status-pill"
-                          style={{
-                            background:
-                              (bulkUploadReport.failed ?? 0) > 0
-                                ? 'rgba(239, 68, 68, 0.2)'
-                                : 'rgba(148, 163, 184, 0.12)',
-                            color: (bulkUploadReport.failed ?? 0) > 0 ? '#f87171' : '#94a3b8',
-                          }}
-                        >
-                          Failed: <strong>{bulkUploadReport.failed ?? 0}</strong>
-                        </span>
-                      </div>
-
-                      <div className="certs-admin-table-wrapper" style={{ maxHeight: '360px', overflowY: 'auto' }}>
-                        <table className="admin-table">
-                          <thead>
-                            <tr>
-                              <th>_id</th>
-                              <th>Title</th>
-                              <th>Old Source</th>
-                              <th>Status</th>
-                              <th>Reason / New Cloudinary URL</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {(bulkUploadReport.results || []).map((item, idx) => {
-                              const statusColor =
-                                item.status === 'uploaded'
-                                  ? '#4ade80'
-                                  : item.status === 'would-upload'
-                                  ? '#38bdf8'
-                                  : item.status === 'failed'
-                                  ? '#f87171'
-                                  : '#facc15';
-                              return (
-                                <tr key={`${item._id || idx}-${idx}`}>
-                                  <td data-label="_id" style={{ fontFamily: 'monospace', fontSize: '0.78rem' }}>
-                                    {item._id || '—'}
-                                  </td>
-                                  <td data-label="Title">
-                                    <strong>{item.title}</strong>
-                                  </td>
-                                  <td
-                                    data-label="Old Source"
-                                    style={{
-                                      fontFamily: 'monospace',
-                                      fontSize: '0.76rem',
-                                      wordBreak: 'break-all',
-                                      maxWidth: '220px',
-                                    }}
-                                  >
-                                    {item.oldSource || '—'}
-                                  </td>
-                                  <td data-label="Status">
-                                    <span
-                                      style={{
-                                        display: 'inline-block',
-                                        padding: '2px 8px',
-                                        borderRadius: '999px',
-                                        fontSize: '0.74rem',
-                                        fontWeight: 700,
-                                        color: statusColor,
-                                        border: `1px solid ${statusColor}`,
-                                      }}
-                                    >
-                                      {item.status}
-                                    </span>
-                                  </td>
-                                  <td data-label="Reason / New URL" style={{ fontSize: '0.78rem' }}>
-                                    <div>{item.reason}</div>
-                                    {item.newUrl && (
-                                      <a
-                                        href={item.newUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        style={{
-                                          color: '#38bdf8',
-                                          display: 'inline-flex',
-                                          alignItems: 'center',
-                                          gap: '4px',
-                                          marginTop: '3px',
-                                          wordBreak: 'break-all',
-                                        }}
-                                      >
-                                        <ExternalLink size={12} />
-                                        <span>{item.newUrl}</span>
-                                      </a>
-                                    )}
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
 
               {/* Styled Category Filter Bar matching Portfolio Frontend */}
               <div className="admin-category-filter-bar">

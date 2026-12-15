@@ -1,8 +1,17 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { EventEmitter } from 'events';
 import { fileURLToPath } from 'url';
 import { MongoClient, ObjectId } from 'mongodb';
+
+function safeExistsSync(targetPath) {
+  try {
+    return fs.existsSync(targetPath);
+  } catch {
+    return false;
+  }
+}
 
 export const realtimeBus = new EventEmitter();
 realtimeBus.setMaxListeners(100);
@@ -37,9 +46,9 @@ const __dirname = path.dirname(__filename);
 const LOCAL_DATA_DIR = path.resolve(__dirname, '../../data-storage');
 let DATA_DIR = LOCAL_DATA_DIR;
 
-// Serverless (Vercel) par Atlas pull kam baar karein taaki connections / load kam rahe.
-// Local dev me 2 sec, Vercel par 30 sec.
-const ATLAS_PULL_TTL_MS = process.env.VERCEL ? 30000 : 2000;
+// Serverless (Vercel) par ensureFresh version-based freshness handle karta hai,
+// isliye time-based Atlas pull TTL Vercel par 5 min aur local dev me 2 sec rakha hai.
+const ATLAS_PULL_TTL_MS = process.env.VERCEL ? 5 * 60 * 1000 : 2000;
 
 try {
   if (process.env.VERCEL) {
@@ -73,6 +82,9 @@ function loadDeletedRegistry() {
 
 function saveDeletedRegistry(reg) {
   try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
     fs.writeFileSync(DELETED_REGISTRY_PATH, JSON.stringify(reg, null, 2), 'utf-8');
   } catch {}
 }
@@ -199,20 +211,26 @@ function buildMongoOrFilter(rawIds = [], extraFields = {}) {
 const PUBLIC_CERTS_DIR = path.resolve(__dirname, '../../public/certificates');
 const PUBLIC_CERT_PREVIEWS_DIR = path.resolve(__dirname, '../../public/certificates/previews');
 const PUBLIC_IMAGES_DIR = path.resolve(__dirname, '../../public/images');
-try {
-  if (!fs.existsSync(PUBLIC_CERTS_DIR)) {
-    fs.mkdirSync(PUBLIC_CERTS_DIR, { recursive: true });
-  }
-  if (!fs.existsSync(PUBLIC_CERT_PREVIEWS_DIR)) {
-    fs.mkdirSync(PUBLIC_CERT_PREVIEWS_DIR, { recursive: true });
-  }
-  if (!fs.existsSync(PUBLIC_IMAGES_DIR)) {
-    fs.mkdirSync(PUBLIC_IMAGES_DIR, { recursive: true });
-  }
-} catch {}
+if (!process.env.VERCEL) {
+  try {
+    if (!fs.existsSync(PUBLIC_CERTS_DIR)) {
+      fs.mkdirSync(PUBLIC_CERTS_DIR, { recursive: true });
+    }
+    if (!fs.existsSync(PUBLIC_CERT_PREVIEWS_DIR)) {
+      fs.mkdirSync(PUBLIC_CERT_PREVIEWS_DIR, { recursive: true });
+    }
+    if (!fs.existsSync(PUBLIC_IMAGES_DIR)) {
+      fs.mkdirSync(PUBLIC_IMAGES_DIR, { recursive: true });
+    }
+  } catch {}
+}
 
 function offloadBase64MediaToDisk(base64Str, fallbackIdPrefix = 'doc', options = {}) {
   if (typeof base64Str !== 'string' || !base64Str.startsWith('data:') || base64Str.length <= 2000) {
+    return base64Str;
+  }
+  // On Vercel the deployment filesystem (public/) is read-only; keep value in DB/memory and serve via API media routes
+  if (process.env.VERCEL) {
     return base64Str;
   }
   try {
@@ -228,6 +246,9 @@ function offloadBase64MediaToDisk(base64Str, fallbackIdPrefix = 'doc', options =
     const fileName = `${rawId}.${ext}`;
     const targetDir = options.isPreview ? PUBLIC_CERT_PREVIEWS_DIR : PUBLIC_CERTS_DIR;
     const publicPrefix = options.isPreview ? '/certificates/previews' : '/certificates';
+    if (!fs.existsSync(targetDir)) {
+      fs.mkdirSync(targetDir, { recursive: true });
+    }
     const diskPath = path.join(targetDir, fileName);
     const commaIdx = base64Str.indexOf(',');
     const b64Payload = commaIdx !== -1 ? base64Str.slice(commaIdx + 1) : base64Str;
@@ -245,9 +266,12 @@ function deduplicateDocMedia(doc) {
   const docIdPrefix = String(clone.id || clone._id || `doc_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_');
   const vTag = clone.updatedAt ? new Date(clone.updatedAt).getTime() || Date.now() : Date.now();
 
-  // Keep /public/images/profile-hero.jpg synced whenever profile heroImage is a base64 image
-  if (typeof clone.heroImage === 'string' && clone.heroImage.startsWith('data:image/')) {
+  // Keep /public/images/profile-hero.jpg synced locally whenever profile heroImage is a base64 image
+  if (!process.env.VERCEL && typeof clone.heroImage === 'string' && clone.heroImage.startsWith('data:image/')) {
     try {
+      if (!fs.existsSync(PUBLIC_IMAGES_DIR)) {
+        fs.mkdirSync(PUBLIC_IMAGES_DIR, { recursive: true });
+      }
       const commaIdx = clone.heroImage.indexOf(',');
       const b64 = commaIdx !== -1 ? clone.heroImage.slice(commaIdx + 1) : clone.heroImage;
       fs.writeFileSync(path.join(PUBLIC_IMAGES_DIR, 'profile-hero.jpg'), Buffer.from(b64, 'base64'));
@@ -287,7 +311,7 @@ function deduplicateDocMedia(doc) {
         if (cImg === cBase64Pdf) certClone.image = '';
         if (cPrev === cBase64Pdf) certClone.preview = '';
         const candidatePng = path.join(PUBLIC_CERT_PREVIEWS_DIR, `${certPrefix}.png`);
-        if (!certClone.preview && fs.existsSync(candidatePng)) {
+        if (!certClone.preview && safeExistsSync(candidatePng)) {
           certClone.preview = `/certificates/previews/${certPrefix}.png`;
           certClone.image = `/certificates/previews/${certPrefix}.png`;
         }
@@ -344,7 +368,7 @@ function deduplicateDocMedia(doc) {
         .split('?')[0]
         .replace(/^\/certificates\//, '')
         .replace(/\.pdf$/i, '');
-      if (baseName && !clone.preview && fs.existsSync(path.join(PUBLIC_CERT_PREVIEWS_DIR, `${baseName}.png`))) {
+      if (baseName && !clone.preview && safeExistsSync(path.join(PUBLIC_CERT_PREVIEWS_DIR, `${baseName}.png`))) {
         clone.preview = `/certificates/previews/${baseName}.png`;
         clone.image = `/certificates/previews/${baseName}.png`;
       }
@@ -369,7 +393,7 @@ function deduplicateDocMedia(doc) {
       .split('?')[0]
       .replace(/^\/certificates\//, '')
       .replace(/\.pdf$/i, '');
-    if (baseName && fs.existsSync(path.join(PUBLIC_CERT_PREVIEWS_DIR, `${baseName}.png`))) {
+    if (baseName && safeExistsSync(path.join(PUBLIC_CERT_PREVIEWS_DIR, `${baseName}.png`))) {
       const existingPrev = `/certificates/previews/${baseName}.png`;
       if (!clone.preview) clone.preview = existingPrev;
       if (!clone.image) clone.image = existingPrev;
@@ -404,6 +428,15 @@ export class MongoCollection {
         timestamp: new Date().toISOString(),
       });
     } catch {}
+  }
+
+  async notifyWrite(action, targetId = null) {
+    try {
+      if (this.collectionName !== 'analytics' && this.dbOwner && typeof this.dbOwner.bumpDataVersion === 'function') {
+        await this.dbOwner.bumpDataVersion();
+      }
+    } catch {}
+    this.emitChange(action, targetId);
   }
 
   async ensureConnected() {
@@ -852,13 +885,25 @@ export class MongoCollection {
   }
 
   saveData() {
-    const serialized = JSON.stringify(this.memoryCache, null, 2);
+    let serialized = '';
     try {
+      serialized = JSON.stringify(this.memoryCache, null, 2);
+    } catch {
+      return;
+    }
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
       fs.writeFileSync(this.filePath, serialized, 'utf-8');
       try {
         this._lastDiskMtime = fs.statSync(this.filePath).mtimeMs;
       } catch {}
-    } catch {
+    } catch (syncErr) {
+      // Never crash or retry asynchronously on read-only filesystems (e.g. Vercel)
+      if (syncErr && (syncErr.code === 'EROFS' || syncErr.code === 'EACCES' || syncErr.code === 'EPERM')) {
+        return;
+      }
       this._diskQueue = (this._diskQueue || Promise.resolve())
         .then(async () => {
           await fs.promises.writeFile(this.filePath, serialized, 'utf-8');
@@ -866,8 +911,8 @@ export class MongoCollection {
             this._lastDiskMtime = fs.statSync(this.filePath).mtimeMs;
           } catch {}
         })
-        .catch((e) => {
-          console.warn(`[MongoDB Node.js] Disk write notice on ${this.collectionName}:`, e.message);
+        .catch(() => {
+          // Ignore disk persistence failures on ephemeral/read-only filesystems
         });
     }
   }
@@ -1015,7 +1060,7 @@ export class MongoCollection {
       await withTimeout(syncTask, 5000).catch(() => {});
     }
 
-    this.emitChange('CREATE', strId);
+    await this.notifyWrite('CREATE', strId);
     return newDoc;
   }
 
@@ -1138,7 +1183,7 @@ export class MongoCollection {
     }
 
     if (updatedDoc) {
-      this.emitChange('UPDATE', String(updatedDoc.id || updatedDoc._id || strTargetId));
+      await this.notifyWrite('UPDATE', String(updatedDoc.id || updatedDoc._id || strTargetId));
     }
     return updatedDoc;
   }
@@ -1233,7 +1278,7 @@ export class MongoCollection {
       await withTimeout(syncTask, 4000).catch(() => {});
     }
 
-    this.emitChange('DELETE', strTargetId);
+    await this.notifyWrite('DELETE', strTargetId);
     return this.memoryCache.length < beforeLen || Boolean(this.realCollection);
   }
 
@@ -1303,8 +1348,88 @@ export class MongoCollection {
       await withTimeout(syncTask, 5000).catch(() => {});
     }
 
-    this.emitChange('CLEAR');
+    await this.notifyWrite('CLEAR');
     return matchedDocs.length;
+  }
+
+  async incrementField(filter, field, amount = 1, defaultBase = 1540) {
+    await this.ensureConnected();
+    const now = new Date().toISOString();
+    const targetId = filter?._id !== undefined ? filter._id : filter?.id;
+    const strTargetId = targetId !== undefined ? String(targetId).trim() : 'stats';
+
+    if (this.realCollection) {
+      try {
+        const mongoFilter = buildMongoOrFilter([strTargetId]) || { _id: strTargetId };
+        let res = await withTimeout(
+          this.realCollection.findOneAndUpdate(
+            mongoFilter,
+            {
+              $inc: { [field]: amount },
+              $set: { updatedAt: now },
+            },
+            { returnDocument: 'after' }
+          ),
+          3500
+        );
+        let updated = res && typeof res === 'object' && 'value' in res ? res.value : res;
+        if (!updated) {
+          const initialVal = defaultBase + amount;
+          await withTimeout(
+            this.realCollection.updateOne(
+              { _id: strTargetId },
+              {
+                $setOnInsert: {
+                  id: strTargetId,
+                  [field]: initialVal,
+                  uniqueVisitors: 480,
+                  createdAt: now,
+                },
+                $set: { updatedAt: now },
+              },
+              { upsert: true }
+            ),
+            3500
+          );
+          updated = { _id: strTargetId, id: strTargetId, [field]: initialVal, updatedAt: now };
+        }
+        const normalized = this.normalizeRemoteDoc(updated);
+        const idx = this.memoryCache.findIndex(
+          (item) => String(item._id) === strTargetId || String(item.id) === strTargetId
+        );
+        if (idx >= 0) {
+          this.memoryCache[idx] = normalized;
+        } else {
+          this.memoryCache.unshift(normalized);
+        }
+        this.saveData();
+        return normalized;
+      } catch {
+        // fall back to in-memory increment below
+      }
+    }
+
+    const idx = this.memoryCache.findIndex(
+      (item) => String(item._id) === strTargetId || String(item.id) === strTargetId
+    );
+    let updatedDoc;
+    if (idx >= 0) {
+      const current = this.memoryCache[idx];
+      const nextVal = (Number(current[field]) || defaultBase) + amount;
+      updatedDoc = { ...current, [field]: nextVal, updatedAt: now };
+      this.memoryCache[idx] = updatedDoc;
+    } else {
+      updatedDoc = {
+        _id: strTargetId,
+        id: strTargetId,
+        [field]: defaultBase + amount,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.memoryCache.unshift(updatedDoc);
+    }
+    this.saveData();
+    return updatedDoc;
   }
 
   async countDocuments(query = {}) {
@@ -1345,6 +1470,12 @@ export class MongoDatabase {
     this.isLiveAtlas = false;
     this.realClient = null;
     this.realDb = null;
+    this.metaCollection = null;
+    this._localVersion = Date.now();
+    this._cachedVersion = null;
+    this._cachedVersionAt = 0;
+    this._knownVersion = null;
+    this._ensureFreshPromise = null;
 
     this.projects = new MongoCollection('projects', initialProjects, this);
     this.certifications = new MongoCollection('certifications', initialCertifications, this);
@@ -1374,20 +1505,34 @@ export class MongoDatabase {
         uniqueVisitors: 480,
       },
     ], this);
-    this.users = new MongoCollection('users', [
-      {
-        _id: 'user_admin_default',
-        id: 'user_admin_default',
-        username: 'admin',
-        email: 'sachinkumar.gheura@gmail.com',
-        name: 'Sachin Kumar',
-        role: 'admin',
-        // default password: admin123 (SHA-256 with salt) -> deploy ke baad admin panel se zaroor badlein
-        passwordSalt: 'sachin_portfolio_salt_2026',
-        passwordHash: '3989907f07980f390ab703b199ece0d71f732f9c4fe2071e13fe289be7e8e310',
-        createdAt: new Date().toISOString(),
-      },
-    ], this);
+    const initialAdminPassword = (
+      process.env.ADMIN_INITIAL_PASSWORD ||
+      process.env.ADMIN_PASSWORD ||
+      ''
+    ).trim();
+    const initialUsersSeed = initialAdminPassword
+      ? (() => {
+          const salt = crypto.randomBytes(16).toString('hex');
+          const hash = crypto
+            .createHash('sha256')
+            .update(`${initialAdminPassword}::${salt}`)
+            .digest('hex');
+          return [
+            {
+              _id: 'user_admin_default',
+              id: 'user_admin_default',
+              username: 'admin',
+              email: (process.env.ADMIN_EMAIL || 'sachinkumar.gheura@gmail.com').trim(),
+              name: 'Sachin Kumar',
+              role: 'admin',
+              passwordSalt: salt,
+              passwordHash: hash,
+              createdAt: new Date().toISOString(),
+            },
+          ];
+        })()
+      : [];
+    this.users = new MongoCollection('users', initialUsersSeed, this);
 
     // Ensure initial experiences, skills, and project SEO metadata are present if empty
     if (!this.experience.memoryCache || this.experience.memoryCache.length === 0) {
@@ -1400,6 +1545,95 @@ export class MongoDatabase {
 
     // Store connection promise so cold-start requests can await it
     this._connectPromise = this.connectToRealMongo();
+  }
+
+  async bumpDataVersion() {
+    const nextV = Math.max(Date.now(), (this._localVersion || 0) + 1);
+    this._localVersion = nextV;
+    this._cachedVersion = nextV;
+    this._cachedVersionAt = Date.now();
+    this._knownVersion = nextV;
+
+    try {
+      if (this._connectPromise) {
+        await withTimeout(this._connectPromise, 2000).catch(() => {});
+      }
+      if (this.metaCollection) {
+        await withTimeout(
+          this.metaCollection.updateOne(
+            { _id: 'data_version' },
+            { $set: { v: nextV, updatedAt: new Date().toISOString() } },
+            { upsert: true }
+          ),
+          2500
+        );
+      }
+    } catch (err) {
+      console.warn('[MongoDB Node.js] bumpDataVersion notice:', err.message);
+    }
+    return nextV;
+  }
+
+  async getDataVersion(bypassCache = false) {
+    try {
+      if (this._connectPromise) {
+        await withTimeout(this._connectPromise, 3000).catch(() => {});
+      }
+    } catch {}
+
+    const now = Date.now();
+    if (!bypassCache && this._cachedVersion !== null && now - this._cachedVersionAt < 3000) {
+      return this._cachedVersion;
+    }
+
+    if (this.metaCollection) {
+      try {
+        const doc = await withTimeout(
+          this.metaCollection.findOne({ _id: 'data_version' }),
+          2500
+        );
+        if (doc && typeof doc.v === 'number') {
+          this._cachedVersion = doc.v;
+          this._cachedVersionAt = Date.now();
+          return doc.v;
+        }
+      } catch {
+        // fall through to local version
+      }
+    }
+
+    this._cachedVersion = this._localVersion;
+    this._cachedVersionAt = Date.now();
+    return this._localVersion;
+  }
+
+  async ensureFresh(force = false) {
+    try {
+      if (this._connectPromise) {
+        await withTimeout(this._connectPromise, 3500).catch(() => {});
+      }
+    } catch {}
+
+    const v = await this.getDataVersion(Boolean(force));
+    if (!this.isLiveAtlas) {
+      this._knownVersion = v;
+      return v;
+    }
+
+    if (force || this._knownVersion === null || v !== this._knownVersion) {
+      if (!this._ensureFreshPromise) {
+        this._ensureFreshPromise = this.pullAllFromAtlas(true)
+          .then(() => {
+            this._knownVersion = v;
+          })
+          .catch(() => {})
+          .finally(() => {
+            this._ensureFreshPromise = null;
+          });
+      }
+      await this._ensureFreshPromise;
+    }
+    return v;
   }
 
   async pullAllFromAtlas(force = false) {
@@ -1496,6 +1730,9 @@ export class MongoDatabase {
       if (process.env.MONGODB_URI && uri === this.normalizeMongoUri(process.env.MONGODB_URI)) {
         return;
       }
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
       fs.writeFileSync(this.configFilePath, JSON.stringify({ uri, updatedAt: new Date().toISOString() }, null, 2), 'utf-8');
     } catch {}
   }
@@ -1545,6 +1782,7 @@ export class MongoDatabase {
         const client = await getSharedClient(targetUri);
         this.realClient = client;
         this.realDb = client.db('sachin_portfolio_db');
+        this.metaCollection = this.realDb.collection('meta');
         this.isConnected = true;
         this.isLiveAtlas = true;
         this.uri = targetUri;
@@ -1564,6 +1802,23 @@ export class MongoDatabase {
           this.analytics.bindRealCollection(this.realDb.collection('analytics')),
           this.users.bindRealCollection(this.realDb.collection('users')),
         ]);
+
+        // Record initial known version from Atlas meta collection
+        try {
+          const metaDoc = await withTimeout(
+            this.metaCollection.findOne({ _id: 'data_version' }),
+            2500
+          );
+          if (metaDoc && typeof metaDoc.v === 'number') {
+            this._cachedVersion = metaDoc.v;
+            this._cachedVersionAt = Date.now();
+            this._knownVersion = metaDoc.v;
+          } else {
+            this._knownVersion = this._localVersion;
+          }
+        } catch {
+          this._knownVersion = this._localVersion;
+        }
 
         await this.syncInitialProjectSeo();
         realtimeBus.emit('change', { collection: 'all', action: 'ATLAS_CONNECTED', timestamp: new Date().toISOString() });

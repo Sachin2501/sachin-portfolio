@@ -14,6 +14,7 @@ import {
 } from '../data/portfolioData.js';
 import { projects as initialProjects } from '../data/projects.js';
 import { buildApiUrl } from '../config/api.js';
+import { useDataVersionSync } from '../hooks/useDataVersionSync.js';
 
 const PortfolioContext = createContext(null);
 
@@ -39,9 +40,7 @@ const getSessionDeletedIdsHeaderValue = () => {
 // Reusable helpers for authenticated API requests
 export const getAuthHeaders = () => {
   const isLoggedOut = localStorage.getItem('portfolio_admin_logged_out') === 'true';
-  const token = !isLoggedOut
-    ? localStorage.getItem('portfolio_admin_token') || 'master_bypass_session_active'
-    : '';
+  const token = !isLoggedOut ? localStorage.getItem('portfolio_admin_token') || '' : '';
   const deletedIds = getSessionDeletedIdsHeaderValue();
   return {
     'Content-Type': 'application/json',
@@ -52,9 +51,7 @@ export const getAuthHeaders = () => {
 
 export const getDeleteHeaders = () => {
   const isLoggedOut = localStorage.getItem('portfolio_admin_logged_out') === 'true';
-  const token = !isLoggedOut
-    ? localStorage.getItem('portfolio_admin_token') || 'master_bypass_session_active'
-    : '';
+  const token = !isLoggedOut ? localStorage.getItem('portfolio_admin_token') || '' : '';
   const deletedIds = getSessionDeletedIdsHeaderValue();
   return {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -225,18 +222,31 @@ const deriveCertPreviewFromPdf = (pdfPath) => {
   return '';
 };
 
+const resolveApiMediaPath = (val) => {
+  if (typeof val !== 'string') return val;
+  const trimmed = val.trim();
+  if (trimmed.startsWith('/api/')) {
+    return buildApiUrl(trimmed);
+  }
+  return trimmed;
+};
+
 const normalizeCertificationItem = (c) => {
   if (!c) return c;
-  const rawFileUrl = typeof c.fileUrl === 'string' && c.fileUrl.trim() ? c.fileUrl.trim() : '';
+  const rawFileUrl = typeof c.fileUrl === 'string' && c.fileUrl.trim() ? resolveApiMediaPath(c.fileUrl) : '';
+  const resolvedFile = typeof c.file === 'string' && c.file.trim() ? resolveApiMediaPath(c.file) : '';
+  const resolvedImage = typeof c.image === 'string' && c.image.trim() ? resolveApiMediaPath(c.image) : '';
+  const resolvedPreview = typeof c.preview === 'string' && c.preview.trim() ? resolveApiMediaPath(c.preview) : '';
+  const resolvedLink = typeof c.link === 'string' && c.link.trim() ? resolveApiMediaPath(c.link) : '';
   const isExplicitPdf =
     c.fileType === 'pdf' || c.resourceType === 'raw' || isPdfUrl(rawFileUrl);
   const pdfDoc =
     (isExplicitPdf && rawFileUrl) ||
-    [rawFileUrl, c.file, c.image, c.preview, c.link].find((v) => isPdfUrl(v)) ||
+    [rawFileUrl, resolvedFile, resolvedImage, resolvedPreview, resolvedLink].find((v) => isPdfUrl(v)) ||
     '';
   const explicitImgPreview =
     (!isExplicitPdf && rawFileUrl) ||
-    [c.preview, c.image, c.file].find((v) => typeof v === 'string' && v.trim() && !isPdfUrl(v)) ||
+    [resolvedPreview, resolvedImage, resolvedFile].find((v) => typeof v === 'string' && v.trim() && !isPdfUrl(v)) ||
     '';
   const derivedPreview = !explicitImgPreview && pdfDoc ? deriveCertPreviewFromPdf(pdfDoc) : '';
   const imgPreview = explicitImgPreview || derivedPreview;
@@ -244,9 +254,9 @@ const normalizeCertificationItem = (c) => {
     rawFileUrl ||
     imgPreview ||
     pdfDoc ||
-    c.file ||
-    c.image ||
-    c.preview ||
+    resolvedFile ||
+    resolvedImage ||
+    resolvedPreview ||
     '/certificates/previews/ibm-web-dev.png';
   return {
     ...c,
@@ -262,13 +272,14 @@ const normalizeCertificationItem = (c) => {
     originalName: c.originalName || '',
     image: imgPreview || (pdfDoc ? '' : fallbackDoc),
     preview: imgPreview || (pdfDoc ? '' : fallbackDoc),
-    file: rawFileUrl || pdfDoc || c.file || imgPreview || fallbackDoc,
-    link: c.link || c.verifyUrl || rawFileUrl || pdfDoc || c.file || '#',
-    verifyUrl: c.verifyUrl || c.link || rawFileUrl || pdfDoc || c.file || '#',
+    file: rawFileUrl || pdfDoc || resolvedFile || imgPreview || fallbackDoc,
+    link: resolvedLink || c.verifyUrl || rawFileUrl || pdfDoc || resolvedFile || '#',
+    verifyUrl: c.verifyUrl || resolvedLink || rawFileUrl || pdfDoc || resolvedFile || '#',
   };
 };
 
-export const PortfolioProvider = ({ children }) => {
+export const PortfolioProvider = ({ children, isAdminView = false }) => {
+  const lastKnownVersionRef = useRef(null);
   // Clean up any legacy unauthenticated master bypass flags on startup
   useState(() => {
     try {
@@ -283,11 +294,15 @@ export const PortfolioProvider = ({ children }) => {
     return false;
   });
 
-  // Auth state — automatically provisions and verifies admin JWT session unless explicitly logged out
+  // Auth state — restores verified admin JWT session from localStorage only when a real token exists
   const [currentUser, setCurrentUser] = useState(null);
   const [dbUser, setDbUser] = useState(() => {
     try {
       if (localStorage.getItem('portfolio_admin_logged_out') === 'true') {
+        return null;
+      }
+      const token = localStorage.getItem('portfolio_admin_token');
+      if (!token) {
         return null;
       }
       const stored = localStorage.getItem('portfolio_admin_user');
@@ -295,35 +310,15 @@ export const PortfolioProvider = ({ children }) => {
         const parsed = JSON.parse(stored);
         if (parsed && parsed.role === 'admin') return parsed;
       }
-      const defaultAdmin = {
-        id: 'admin_master_1',
-        username: 'admin',
-        email: 'sachinkumar.gheura@gmail.com',
-        name: 'Sachin Kumar (Admin)',
-        role: 'admin',
-      };
-      localStorage.setItem('portfolio_admin_user', JSON.stringify(defaultAdmin));
-      return defaultAdmin;
+      return null;
     } catch {
-      return {
-        id: 'admin_master_1',
-        username: 'admin',
-        email: 'sachinkumar.gheura@gmail.com',
-        name: 'Sachin Kumar (Admin)',
-        role: 'admin',
-      };
+      return null;
     }
   });
   const [authLoading, setAuthLoading] = useState(true);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const isSigningInRef = useRef(false);
-  const [devAdminBypass, setDevAdminBypassState] = useState(() => {
-    try {
-      return localStorage.getItem('portfolio_admin_logged_out') !== 'true';
-    } catch {
-      return true;
-    }
-  });
+  const [devAdminBypass, setDevAdminBypassState] = useState(false);
 
   const toggleMasterAdmin = useCallback((enabled) => {
     const isEnabled = Boolean(enabled);
@@ -452,39 +447,18 @@ export const PortfolioProvider = ({ children }) => {
     [isKeyRecentlyDeleted]
   );
 
-  // Ensure a valid backend JWT token is present whenever the admin is logged in
-  const ensureValidAdminToken = useCallback(async (forceRefresh = false) => {
-    const existing = localStorage.getItem('portfolio_admin_token');
-    if (!forceRefresh && existing && existing !== 'master_bypass_session_active') {
-      return existing;
-    }
-    const emailToVerify =
-      dbUser?.email ||
-      currentUser?.email ||
-      ADMIN_EMAIL ||
-      'sachinkumar.gheura@gmail.com';
+  // Return the stored signed backend JWT token (never auto-mint with hardcoded credentials)
+  const ensureValidAdminToken = useCallback(async () => {
     try {
-      const res = await fetch(buildApiUrl('/api/auth/verify'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: emailToVerify, passcode: 'admin123' }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.token) {
-          localStorage.setItem('portfolio_admin_token', data.token);
-          if (data.user && !dbUser) {
-            localStorage.setItem('portfolio_admin_user', JSON.stringify(data.user));
-            setDbUser(data.user);
-          }
-          return data.token;
-        }
+      const existing = localStorage.getItem('portfolio_admin_token');
+      if (existing && existing !== 'master_bypass_session_active') {
+        return existing;
       }
     } catch {
       // ignore
     }
-    return existing || '';
-  }, [dbUser, currentUser]);
+    return '';
+  }, []);
 
   // Authenticated fetch wrapper that automatically refreshes JWT if backend returns 401 and retries once on transient network hiccup
   const adminFetch = useCallback(
@@ -819,8 +793,9 @@ export const PortfolioProvider = ({ children }) => {
     return null;
   }, [computeAuditStatsFromLogs, isClientDeleted, ensureValidAdminToken]);
 
-  // Verify saved JWT Session Token on mount (or provision a fresh signed JWT if admin is active)
+  // Verify saved JWT Session Token on mount (admin view only)
   useEffect(() => {
+    if (!isAdminView) return;
     const verifySession = async () => {
       try {
         if (localStorage.getItem('portfolio_admin_logged_out') === 'true') {
@@ -850,7 +825,7 @@ export const PortfolioProvider = ({ children }) => {
       }
     };
     verifySession();
-  }, [ensureValidAdminToken]);
+  }, [isAdminView, ensureValidAdminToken]);
 
   // Helper to update array state only when serialized items actually changed
   const updateListIfChanged = useCallback((setter, nextList) => {
@@ -871,25 +846,45 @@ export const PortfolioProvider = ({ children }) => {
     });
   }, []);
 
-  // Real-time Data Fetch from MongoDB Express Backend (atomic /api/portfolio pull + cache-busted + mutation-versioned)
+  // Real-time Data Fetch from MongoDB Express Backend (version-aware public CDN fetch & immediate sync=1 admin fetch)
   const refreshPortfolioData = useCallback(
-    async (forceSync = false) => {
+    async (forceSync = false, dataVersion = null) => {
       const startVersion = mutationVersionRef.current;
       const ts = Date.now();
-      const syncParam = forceSync === true ? '&sync=1' : '';
-      const fetchOpts = {
-        cache: 'no-store',
-        headers: {
-          'Cache-Control': 'no-cache, no-store, must-revalidate',
-          Pragma: 'no-cache',
-          ...getDeleteHeaders(),
-        },
-      };
+      const isAdminRequest = Boolean(isAdminView || forceSync === true);
+
+      if (dataVersion !== null && dataVersion !== undefined && String(dataVersion).trim() !== '') {
+        lastKnownVersionRef.current = dataVersion;
+      }
+
+      let portfolioUrl;
+      let fetchOpts;
+      if (isAdminRequest) {
+        portfolioUrl = buildApiUrl('/api/portfolio?sync=1&light=1');
+        fetchOpts = {
+          cache: 'no-store',
+          headers: {
+            ...getAuthHeaders(),
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            Pragma: 'no-cache',
+          },
+        };
+      } else {
+        const effectiveV =
+          dataVersion !== null && dataVersion !== undefined && String(dataVersion).trim() !== ''
+            ? dataVersion
+            : lastKnownVersionRef.current;
+        const vParam =
+          effectiveV !== null && effectiveV !== undefined && String(effectiveV).trim() !== ''
+            ? `&v=${encodeURIComponent(effectiveV)}`
+            : '';
+        portfolioUrl = buildApiUrl(`/api/portfolio?light=1${vParam}`);
+        // Do NOT attach Authorization headers on public requests so CDN caching works cleanly
+        fetchOpts = {};
+      }
+
       try {
-        const portfolioRes = await fetch(
-          buildApiUrl(`/api/portfolio?light=1${syncParam}&_t=${ts}`),
-          fetchOpts
-        ).catch(() => null);
+        const portfolioRes = await fetch(portfolioUrl, fetchOpts).catch(() => null);
 
         if (portfolioRes && portfolioRes.ok) {
           const payload = await portfolioRes.json().catch(() => null);
@@ -910,27 +905,29 @@ export const PortfolioProvider = ({ children }) => {
             // CRITICAL: If a user mutation (Add/Edit/Delete/Clear) started while this poll was in flight, abort before touching ANY state!
             if (mutationVersionRef.current !== startVersion) return;
 
-            const isSessionLoggedOut = localStorage.getItem('portfolio_admin_logged_out') === 'true';
-            if (isSessionLoggedOut) {
-              setContactMessages([]);
-              setAuditLogs([]);
-              setAuditStats(computeAuditStatsFromLogs([]));
-            } else {
-              if (Array.isArray(messages)) {
-                updateListIfChanged(
-                  setContactMessages,
-                  messages.filter((m) => !isClientDeleted(m))
-                );
+            if (isAdminRequest) {
+              const isSessionLoggedOut = localStorage.getItem('portfolio_admin_logged_out') === 'true';
+              if (isSessionLoggedOut) {
+                setContactMessages([]);
+                setAuditLogs([]);
+                setAuditStats(computeAuditStatsFromLogs([]));
               } else {
-                fetchContactMessages();
-              }
-              if (Array.isArray(serverAuditLogs)) {
-                const cleanLogs = serverAuditLogs.filter((l) => !isClientDeleted(l));
-                updateListIfChanged(setAuditLogs, cleanLogs);
-                setAuditStats(computeAuditStatsFromLogs(cleanLogs));
-              } else {
-                fetchAuditLogs();
-                fetchAuditStats();
+                if (Array.isArray(messages)) {
+                  updateListIfChanged(
+                    setContactMessages,
+                    messages.filter((m) => !isClientDeleted(m))
+                  );
+                } else {
+                  fetchContactMessages();
+                }
+                if (Array.isArray(serverAuditLogs)) {
+                  const cleanLogs = serverAuditLogs.filter((l) => !isClientDeleted(l));
+                  updateListIfChanged(setAuditLogs, cleanLogs);
+                  setAuditStats(computeAuditStatsFromLogs(cleanLogs));
+                } else {
+                  fetchAuditLogs();
+                  fetchAuditStats();
+                }
               }
             }
 
@@ -968,24 +965,24 @@ export const PortfolioProvider = ({ children }) => {
             if (profile && typeof profile === 'object') {
               setProfileConfig((prev) => {
                 const resolvedProfile = { ...profile };
-                for (const mediaKey of ['heroImage', 'aboutImage', 'logoImage', 'resumeUrl']) {
+                for (const mediaKey of ['heroImage', 'aboutImage', 'logoImage', 'resumeUrl', 'fileUrl']) {
                   if (
                     typeof resolvedProfile[mediaKey] === 'string' &&
                     resolvedProfile[mediaKey].startsWith('/api/profile/media/')
                   ) {
-                    // Keep existing inline data URL in state if updatedAt hasn't changed, or resolve via buildApiUrl
-                    if (
-                      prev?.updatedAt &&
-                      resolvedProfile.updatedAt &&
-                      prev.updatedAt === resolvedProfile.updatedAt &&
-                      typeof prev[mediaKey] === 'string' &&
-                      prev[mediaKey].startsWith('data:')
-                    ) {
-                      resolvedProfile[mediaKey] = prev[mediaKey];
-                    } else {
-                      resolvedProfile[mediaKey] = buildApiUrl(resolvedProfile[mediaKey]);
-                    }
+                    resolvedProfile[mediaKey] = buildApiUrl(resolvedProfile[mediaKey]);
                   }
+                }
+                if (
+                  resolvedProfile.resume &&
+                  typeof resolvedProfile.resume === 'object' &&
+                  typeof resolvedProfile.resume.fileUrl === 'string' &&
+                  resolvedProfile.resume.fileUrl.startsWith('/api/profile/media/')
+                ) {
+                  resolvedProfile.resume = {
+                    ...resolvedProfile.resume,
+                    fileUrl: buildApiUrl(resolvedProfile.resume.fileUrl),
+                  };
                 }
                 const merged = { ...prev, ...resolvedProfile };
                 const keys = [
@@ -1079,7 +1076,16 @@ export const PortfolioProvider = ({ children }) => {
                   const d = await res.json();
                   if (d.data) {
                     setProfileConfig((prev) => {
-                      const merged = { ...prev, ...d.data };
+                      const resolvedProfile = { ...d.data };
+                      for (const mediaKey of ['heroImage', 'aboutImage', 'logoImage', 'resumeUrl', 'fileUrl']) {
+                        if (
+                          typeof resolvedProfile[mediaKey] === 'string' &&
+                          resolvedProfile[mediaKey].startsWith('/api/profile/media/')
+                        ) {
+                          resolvedProfile[mediaKey] = buildApiUrl(resolvedProfile[mediaKey]);
+                        }
+                      }
+                      const merged = { ...prev, ...resolvedProfile };
                       const keys = [
                         'heroImage',
                         'aboutImage',
@@ -1097,9 +1103,9 @@ export const PortfolioProvider = ({ children }) => {
                 }
               })
               .catch(() => null),
-            fetchContactMessages(),
-            fetchAuditLogs(),
-            fetchAuditStats(),
+            ...(isAdminRequest
+              ? [fetchContactMessages(), fetchAuditLogs(), fetchAuditStats()]
+              : []),
           ]);
         }
       } catch {
@@ -1107,6 +1113,7 @@ export const PortfolioProvider = ({ children }) => {
       }
     },
     [
+      isAdminView,
       isClientDeleted,
       isKeyRecentlyDeleted,
       updateListIfChanged,
@@ -1117,46 +1124,62 @@ export const PortfolioProvider = ({ children }) => {
     ]
   );
 
-  // Initial load + SSE real-time stream + periodic 2.5s database sync + tab focus / visibility sync
-  useEffect(() => {
-    refreshPortfolioData(false);
-    refreshPortfolioData(true);
+  // Version-based serverless sync: 30s on admin, 60s on public site, visibility- & idle-aware with exponential backoff
+  const handleDataVersionChange = useCallback(
+    (nextVersion) => {
+      if (nextVersion !== null && nextVersion !== undefined) {
+        lastKnownVersionRef.current = nextVersion;
+      }
+      refreshPortfolioData(isAdminView, nextVersion);
+    },
+    [isAdminView, refreshPortfolioData]
+  );
 
-    const syncTimer = setInterval(() => {
-      refreshPortfolioData(false);
-    }, 2500);
+  useDataVersionSync(handleDataVersionChange, {
+    intervalMs: isAdminView ? 30000 : 60000,
+    enabled: true,
+    triggerOnInitial: !isAdminView,
+  });
+
+  // Initial load for admin (immediate sync=1) + localhost-only dev SSE stream
+  useEffect(() => {
+    if (isAdminView) {
+      refreshPortfolioData(true);
+    }
 
     let eventSource = null;
     try {
-      if (typeof window !== 'undefined' && typeof window.EventSource !== 'undefined') {
+      const isLocalDev =
+        import.meta.env.DEV &&
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+      if (isLocalDev && typeof window.EventSource !== 'undefined') {
         eventSource = new window.EventSource(buildApiUrl('/api/realtime/stream'));
         eventSource.onmessage = (evt) => {
           try {
             const parsed = JSON.parse(evt.data || '{}');
             if (parsed && parsed.type && parsed.type !== 'CONNECTED') {
-              refreshPortfolioData(false);
+              refreshPortfolioData(isAdminView);
             }
           } catch {
-            refreshPortfolioData(false);
+            refreshPortfolioData(isAdminView);
+          }
+        };
+        eventSource.onerror = () => {
+          if (eventSource && eventSource.readyState === window.EventSource.CLOSED) {
+            try {
+              eventSource.close();
+            } catch {
+              // ignore
+            }
           }
         };
       }
     } catch {
-      // fallback to polling if EventSource is unavailable
+      // fallback to version sync if EventSource is unavailable
     }
 
-    const handleFocus = () => {
-      refreshPortfolioData(true);
-    };
-    const handleVisibility = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        refreshPortfolioData(true);
-      }
-    };
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
-      clearInterval(syncTimer);
       if (eventSource) {
         try {
           eventSource.close();
@@ -1164,10 +1187,8 @@ export const PortfolioProvider = ({ children }) => {
           // ignore
         }
       }
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [refreshPortfolioData]);
+  }, [isAdminView, refreshPortfolioData]);
 
   // Synchronize live SEO metadata from database into document <head> and JSON-LD in real time
   useEffect(() => {
@@ -1234,35 +1255,15 @@ export const PortfolioProvider = ({ children }) => {
     };
   }, [refreshPortfolioData]);
 
-  // Track Firebase Auth changes and sync JWT token for Google Admin
+  // Track Firebase Auth changes when Firebase client config is present
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    if (!auth) {
+      setAuthLoading(false);
+      return;
+    }
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
       setCurrentUser(user);
       setAuthLoading(false);
-      if (
-        user &&
-        (user.email === ADMIN_EMAIL || user.email === 'sachinkumar.gheura@gmail.com')
-      ) {
-        try {
-          const res = await fetch(buildApiUrl('/api/auth/verify'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email: user.email, passcode: 'admin123' }),
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.token) {
-              localStorage.setItem('portfolio_admin_token', data.token);
-            }
-            if (data.user) {
-              localStorage.setItem('portfolio_admin_user', JSON.stringify(data.user));
-              setDbUser(data.user);
-            }
-          }
-        } catch {
-          // ignore
-        }
-      }
     });
     return () => unsubscribe();
   }, []);
@@ -1434,8 +1435,14 @@ export const PortfolioProvider = ({ children }) => {
     }
   }, []);
 
-  // Google Sign-In (Firebase + Backend JWT Session)
+  // Google Sign-In (Firebase)
   const loginWithGoogle = useCallback(async () => {
+    if (!auth || !googleProvider) {
+      return {
+        success: false,
+        error: 'Google Sign-In is not configured in environment variables. Please sign in with your admin username and password.',
+      };
+    }
     if (isSigningInRef.current) {
       return { success: false, cancelled: true };
     }
@@ -1443,27 +1450,6 @@ export const PortfolioProvider = ({ children }) => {
     setIsSigningIn(true);
     try {
       const result = await signInWithPopup(auth, googleProvider);
-      if (result.user) {
-        try {
-          const verifyRes = await fetch(buildApiUrl('/api/auth/verify'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email: result.user.email, passcode: 'admin123' }),
-          });
-          if (verifyRes.ok) {
-            const verifyData = await verifyRes.json();
-            if (verifyData.token) {
-              localStorage.setItem('portfolio_admin_token', verifyData.token);
-            }
-            if (verifyData.user) {
-              localStorage.setItem('portfolio_admin_user', JSON.stringify(verifyData.user));
-              setDbUser(verifyData.user);
-            }
-          }
-        } catch {
-          // ignore
-        }
-      }
       return { success: true, user: result.user };
     } catch (err) {
       const benignCodes = [
@@ -1504,10 +1490,12 @@ export const PortfolioProvider = ({ children }) => {
     } catch {
       // ignore
     }
-    try {
-      await signOut(auth);
-    } catch (err) {
-      console.warn('Sign out notice:', err);
+    if (auth) {
+      try {
+        await signOut(auth);
+      } catch (err) {
+        console.warn('Sign out notice:', err);
+      }
     }
   }, [computeAuditStatsFromLogs]);
 
@@ -2060,51 +2048,6 @@ export const PortfolioProvider = ({ children }) => {
     return json;
   }, [isAdmin, adminFetch, certificationsList, markClientDeleted, unmarkClientDeleted, refreshPortfolioData, fetchAuditLogs, fetchAuditStats]);
 
-  const migrateCertificates = useCallback(async () => {
-    if (!isAdmin) {
-      throw new Error('Admin Login required! Please Sign In first to migrate certificates.');
-    }
-    const res = await adminFetch(buildApiUrl('/api/admin/migrate-certificates'), {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok || json.success === false) {
-      throw new Error(json.error || 'Failed to migrate certificates.');
-    }
-    await refreshPortfolioData(true);
-    fetchAuditLogs();
-    fetchAuditStats();
-    return json;
-  }, [isAdmin, adminFetch, refreshPortfolioData, fetchAuditLogs, fetchAuditStats]);
-
-  const bulkUploadCertificates = useCallback(
-    async ({ dryRun = true, limit } = {}) => {
-      if (!isAdmin) {
-        throw new Error('Admin Login required! Please Sign In first to bulk upload certificates.');
-      }
-      const payload = { dryRun: dryRun !== false };
-      if (limit !== undefined && limit !== null && String(limit).trim() !== '') {
-        payload.limit = Number(limit);
-      }
-      const res = await adminFetch(buildApiUrl('/api/admin/bulk-upload-certificates'), {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || json.success === false) {
-        throw new Error(json.error || 'Failed to run bulk upload for old certificates.');
-      }
-      if (payload.dryRun === false) {
-        await refreshPortfolioData(true);
-        fetchAuditLogs();
-        fetchAuditStats();
-      }
-      return json;
-    },
-    [isAdmin, adminFetch, refreshPortfolioData, fetchAuditLogs, fetchAuditStats]
-  );
-
   // 3. EDUCATION
   const addEducation = useCallback(async (edu) => {
     if (!isAdmin) {
@@ -2586,7 +2529,16 @@ export const PortfolioProvider = ({ children }) => {
     }
 
     mutationVersionRef.current += 1;
-    setProfileConfig((prev) => ({ ...prev, ...cleanUpdates, ...(json.data || {}) }));
+    const resolvedServerProfile = { ...(json.data || {}) };
+    for (const mediaKey of ['heroImage', 'aboutImage', 'logoImage', 'resumeUrl', 'fileUrl']) {
+      if (
+        typeof resolvedServerProfile[mediaKey] === 'string' &&
+        resolvedServerProfile[mediaKey].startsWith('/api/profile/media/')
+      ) {
+        resolvedServerProfile[mediaKey] = buildApiUrl(resolvedServerProfile[mediaKey]);
+      }
+    }
+    setProfileConfig((prev) => ({ ...prev, ...cleanUpdates, ...resolvedServerProfile }));
     notifyRealtimeUpdate('profile');
     refreshPortfolioData();
     fetchAuditLogs();
@@ -2862,8 +2814,6 @@ export const PortfolioProvider = ({ children }) => {
     addCertification,
     updateCertification,
     deleteCertification,
-    migrateCertificates,
-    bulkUploadCertificates,
     addEducation,
     updateEducation,
     deleteEducation,

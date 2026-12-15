@@ -196,8 +196,8 @@ const markMessageReadHandler = async (req, res) => {
   }
 };
 
-contactRouter.patch('/messages/:id/read', markMessageReadHandler);
-contactRouter.put('/messages/:id/read', markMessageReadHandler);
+contactRouter.patch('/messages/:id/read', authenticateAdmin, markMessageReadHandler);
+contactRouter.put('/messages/:id/read', authenticateAdmin, markMessageReadHandler);
 
 // POST /api/contact/messages/clear OR DELETE /api/contact/messages — Clear all contact messages
 const clearAllMessagesHandler = async (_req, res) => {

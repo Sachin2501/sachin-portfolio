@@ -31,17 +31,14 @@ import {
   CLOUDINARY_CERTIFICATES_FOLDER,
   CLOUDINARY_RESUME_FOLDER,
   MAX_PDF_SIZE_BYTES,
-  ensureCloudinaryConfigured,
   validateUploadedFile,
   uploadBufferToCloudinary,
   parseCloudinaryUrl,
   deleteFromCloudinary,
-  resolveOldCertificateFile,
 } from '../services/cloudinaryService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PROJECT_ROOT_DIR = path.resolve(__dirname, '../..');
 const PUBLIC_CERT_PREVIEWS_DIR = path.resolve(__dirname, '../../public/certificates/previews');
 
 export const portfolioRouter = Router();
@@ -95,6 +92,11 @@ function handleMultipartFile(req, res, next) {
 // 0A. REAL-TIME SERVER-SENT EVENTS STREAM (GET /api/realtime/stream)
 // ==========================================
 portfolioRouter.get('/realtime/stream', (req, res) => {
+  // On Vercel Serverless, return 204 No Content so browser EventSource stops reconnecting immediately
+  if (process.env.VERCEL) {
+    return res.status(204).end();
+  }
+
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, no-transform');
   res.setHeader('Connection', 'keep-alive');
@@ -123,20 +125,8 @@ portfolioRouter.get('/realtime/stream', (req, res) => {
     }
   }, 15000);
 
-  // On Vercel Serverless, close the stream cleanly before function timeout; EventSource automatically reconnects
-  const vercelTimeout = process.env.VERCEL
-    ? setTimeout(() => {
-        clearInterval(heartbeat);
-        realtimeBus.off('change', onDbChange);
-        try {
-          res.end();
-        } catch {}
-      }, 8000)
-    : null;
-
   req.on('close', () => {
     clearInterval(heartbeat);
-    if (vercelTimeout) clearTimeout(vercelTimeout);
     realtimeBus.off('change', onDbChange);
   });
 });
@@ -152,6 +142,7 @@ portfolioRouter.get('/profile/media/:field', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Unsupported media field' });
     }
 
+    await db.ensureFresh(false);
     const profile = await ProfileModel.get();
     const rawVal = String(profile?.[field] || '').trim();
     if (!rawVal) {
@@ -164,7 +155,7 @@ portfolioRouter.get('/profile/media/:field', async (req, res) => {
       const buf = Buffer.from(match[2], 'base64');
       res.setHeader('Content-Type', mimeType);
       res.setHeader('Content-Length', buf.length);
-      res.setHeader('Cache-Control', 'public, max-age=60');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       return res.send(buf);
     }
 
@@ -186,17 +177,42 @@ portfolioRouter.get('/profile/media/:field', async (req, res) => {
 // 0. AGGREGATED PORTFOLIO PAYLOAD (GET /api/portfolio)
 // ==========================================
 
-function optimizeProfileForWire(profile, isLight = false) {
+const MAX_PROFILE_DATA_URL_BYTES = 50 * 1024; // ~50 KB
+const MAX_CERT_DATA_URL_BYTES = 50 * 1024; // ~50 KB
+
+function optimizeProfileForWire(profile) {
   if (!profile || typeof profile !== 'object') return {};
   const clone = { ...profile };
   const versionTag = encodeURIComponent(String(clone.updatedAt || clone.createdAt || 'v1'));
-  // Only offload multi-MB PDF resumeUrl in light mode; always send heroImage, aboutImage, logoImage directly so Admin & Frontend update in 0ms
-  if (isLight) {
-    const val = clone.resumeUrl;
-    if (typeof val === 'string' && val.startsWith('data:') && val.length > 500000) {
-      clone.resumeUrl = `/api/profile/media/resumeUrl?v=${versionTag}`;
+
+  for (const field of ['heroImage', 'aboutImage', 'logoImage', 'resumeUrl']) {
+    const val = clone[field];
+    if (typeof val === 'string' && val.startsWith('data:') && val.length > MAX_PROFILE_DATA_URL_BYTES) {
+      clone[field] = `/api/profile/media/${field}?v=${versionTag}`;
     }
   }
+
+  if (
+    clone.resume &&
+    typeof clone.resume === 'object' &&
+    typeof clone.resume.fileUrl === 'string' &&
+    clone.resume.fileUrl.startsWith('data:') &&
+    clone.resume.fileUrl.length > MAX_PROFILE_DATA_URL_BYTES
+  ) {
+    clone.resume = {
+      ...clone.resume,
+      fileUrl: `/api/profile/media/resumeUrl?v=${versionTag}`,
+    };
+  }
+
+  if (
+    typeof clone.fileUrl === 'string' &&
+    clone.fileUrl.startsWith('data:') &&
+    clone.fileUrl.length > MAX_PROFILE_DATA_URL_BYTES
+  ) {
+    clone.fileUrl = `/api/profile/media/resumeUrl?v=${versionTag}`;
+  }
+
   return clone;
 }
 
@@ -204,15 +220,26 @@ function optimizeCertForWire(c) {
   if (!c || typeof c !== 'object') return c;
   const clone = { ...c };
   const certId = encodeURIComponent(String(clone.id || clone._id || ''));
-  if (
-    typeof clone.file === 'string' &&
-    clone.file.startsWith('data:application/pdf') &&
-    clone.file.length > 100000 &&
-    certId
-  ) {
-    clone.file = `/api/certifications/${certId}/file.pdf`;
-    if (!clone.link || clone.link === '#' || clone.link.startsWith('data:application/pdf')) {
-      clone.link = `/api/certifications/${certId}/file.pdf`;
+  const versionTag = encodeURIComponent(String(clone.updatedAt || clone.createdAt || 'v1'));
+
+  // Never allow any base64 data URL larger than ~100 KB to leave the server in list responses
+  for (const field of ['file', 'fileUrl', 'image', 'preview', 'link']) {
+    const val = clone[field];
+    if (typeof val === 'string' && val.startsWith('data:') && val.length > MAX_CERT_DATA_URL_BYTES) {
+      const isPdfData = val.startsWith('data:application/pdf');
+      if (certId) {
+        if (field === 'image' || field === 'preview') {
+          clone[field] = isPdfData
+            ? ''
+            : `/api/certifications/${certId}/file?field=${field}&v=${versionTag}`;
+        } else {
+          clone[field] = isPdfData
+            ? `/api/certifications/${certId}/file.pdf?v=${versionTag}`
+            : `/api/certifications/${certId}/file?field=${field}&v=${versionTag}`;
+        }
+      } else {
+        clone[field] = '';
+      }
     }
   }
 
@@ -231,10 +258,14 @@ function optimizeCertForWire(c) {
     rawFile.toLowerCase().endsWith('.pdf')
   ) {
     const fileName = rawFile.replace(/^\/certificates\//, '').replace(/\.pdf$/i, '');
-    if (fileName && fs.existsSync(path.join(PUBLIC_CERT_PREVIEWS_DIR, `${fileName}.png`))) {
-      const derivedPreview = `/certificates/previews/${fileName}.png`;
-      clone.preview = derivedPreview;
-      clone.image = derivedPreview;
+    try {
+      if (fileName && fs.existsSync(path.join(PUBLIC_CERT_PREVIEWS_DIR, `${fileName}.png`))) {
+        const derivedPreview = `/certificates/previews/${fileName}.png`;
+        clone.preview = derivedPreview;
+        clone.image = derivedPreview;
+      }
+    } catch {
+      // Read-only or unavailable filesystem on serverless
     }
   }
   return clone;
@@ -291,19 +322,53 @@ function buildAuditStatsSummary(logs = []) {
   return stats;
 }
 
+// ==========================================
+// 0C. LIGHTWEIGHT DATA VERSION ENDPOINT (GET /api/version)
+// ==========================================
+portfolioRouter.get('/version', async (req, res) => {
+  if (req.headers?.authorization) {
+    res.setHeader('Cache-Control', 'private, no-store');
+  } else {
+    res.setHeader('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=60');
+  }
+  try {
+    const v = await db.getDataVersion();
+    return res.json({ success: true, v });
+  } catch {
+    return res.json({ success: true, v: Date.now() });
+  }
+});
+
 portfolioRouter.get('/portfolio', async (req, res) => {
   try {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
-
     const adminUser = getAuthenticatedAdmin(req);
     const clientDeletedSet = extractClientDeletedSet(req);
     const isLight = req.query.light === '1' || req.query.light === 'true';
-    const forceSync = req.query.sync === '1' || req.query.force === '1';
-    if (forceSync) {
-      await db.pullAllFromAtlas(true);
+    const isTruthyParam = (val) => {
+      if (val === undefined) return false;
+      const s = String(val).trim().toLowerCase();
+      return s !== '0' && s !== 'false';
+    };
+    const hasSyncQuery =
+      isTruthyParam(req.query.sync) ||
+      isTruthyParam(req.query.force) ||
+      isTruthyParam(req.query.fresh) ||
+      isTruthyParam(req.query.refresh) ||
+      isTruthyParam(req.query.revalidate);
+    const hasVersionQuery =
+      req.query.v !== undefined && String(req.query.v).trim() !== '';
+
+    if (adminUser || hasSyncQuery || req.headers.authorization) {
+      res.setHeader('Cache-Control', 'private, no-store');
+    } else if (hasVersionQuery) {
+      res.setHeader('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+    } else {
+      res.setHeader('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
     }
+
+    // Honor sync/force Atlas pulls only for authenticated admins
+    const forceSync = Boolean(adminUser && hasSyncQuery);
+    await db.ensureFresh(forceSync);
 
     let [projects, certifications, education, experience, skills, profile, rawMessages, rawAuditLogs, dbHealth] =
       await Promise.all([
@@ -315,7 +380,7 @@ portfolioRouter.get('/portfolio', async (req, res) => {
         ProfileModel.get(),
         adminUser ? MessageModel.find({}) : Promise.resolve([]),
         adminUser ? AuditLogModel.find() : Promise.resolve([]),
-        db.getHealth(),
+        adminUser ? db.getHealth() : Promise.resolve(null),
       ]);
 
     const msgDeletedSet = db.messages.getDeletedSet();
@@ -359,7 +424,7 @@ portfolioRouter.get('/portfolio', async (req, res) => {
 
     const cleanExperience = (experience || []).filter((e) => e.role !== 'Senior Full Stack Engineer');
     const wireCertifications = (certifications || []).map(optimizeCertForWire);
-    const wireProfile = optimizeProfileForWire(profile, isLight);
+    const wireProfile = optimizeProfileForWire(profile);
     const sortedMessages = [...activeMessages].sort((a, b) => {
       const tA = new Date(a.timestamp || a.createdAt || 0).getTime() || 0;
       const tB = new Date(b.timestamp || b.createdAt || 0).getTime() || 0;
@@ -377,9 +442,13 @@ portfolioRouter.get('/portfolio', async (req, res) => {
       status: 'healthy',
       endpoint: '/api/portfolio',
       authenticatedAdmin: Boolean(adminUser),
-      runtime: 'Node.js ' + process.version,
-      uptimeSeconds: Math.floor(process.uptime()),
-      database: dbHealth,
+      ...(adminUser
+        ? {
+            runtime: 'Node.js ' + process.version,
+            uptimeSeconds: Math.floor(process.uptime()),
+            database: dbHealth,
+          }
+        : {}),
       counts: {
         projects: (projects || []).length,
         certifications: wireCertifications.length,
@@ -413,6 +482,7 @@ portfolioRouter.get('/portfolio', async (req, res) => {
 // Public: GET all projects
 portfolioRouter.get('/projects', async (_req, res) => {
   try {
+    await db.ensureFresh(false);
     const projects = await ProjectModel.find();
     res.json({ success: true, count: projects.length, data: projects });
   } catch (err) {
@@ -537,12 +607,14 @@ portfolioRouter.put('/projects/:id', authenticateAdmin, async (req, res) => {
 });
 
 // Real-Time SEO Metadata Endpoints (GET /api/seo & PUT /api/projects/:id/seo)
-portfolioRouter.get('/seo', async (_req, res) => {
+portfolioRouter.get('/seo', async (req, res) => {
   try {
+    await db.ensureFresh(false);
+    const adminUser = getAuthenticatedAdmin(req);
     const [projects, profile, dbHealth] = await Promise.all([
       ProjectModel.find(),
       ProfileModel.get(),
-      db.getHealth(),
+      adminUser ? db.getHealth() : Promise.resolve(null),
     ]);
     const seoRecords = (projects || []).map((p) => ({
       id: p.id || p._id,
@@ -553,7 +625,7 @@ portfolioRouter.get('/seo', async (_req, res) => {
     }));
     res.json({
       success: true,
-      database: dbHealth,
+      ...(adminUser && dbHealth ? { database: dbHealth } : {}),
       profileSeo: profile?.seo || null,
       projectsCount: seoRecords.length,
       syncedSeoCount: seoRecords.filter((r) => r.seo && r.seo.metaTitle).length,
@@ -681,6 +753,7 @@ portfolioRouter.delete('/projects/:id', authenticateAdmin, async (req, res) => {
 
 portfolioRouter.get('/certifications', async (_req, res) => {
   try {
+    await db.ensureFresh(false);
     const certs = await CertificationModel.find();
     const wireCerts = (certs || []).map(optimizeCertForWire);
     res.json({ success: true, count: wireCerts.length, data: wireCerts });
@@ -692,21 +765,39 @@ portfolioRouter.get('/certifications', async (_req, res) => {
 // Serve large base64 PDF/image certificate directly as binary HTTP stream
 portfolioRouter.get(['/certifications/:id/file.pdf', '/certifications/:id/file'], async (req, res) => {
   try {
+    await db.ensureFresh(false);
     const rawId = decodeURIComponent(req.params.id || '').trim();
     const cert = await CertificationModel.findById(rawId);
     if (!cert) {
       return res.status(404).send('Certificate not found');
     }
-    const rawMedia = cert.file || cert.image || cert.preview || '';
-    const match = typeof rawMedia === 'string' ? rawMedia.match(/^data:([^;]+);base64,(.+)$/) : null;
+    const requestedField = String(req.query.field || '').trim();
+    const allowedCertFields = new Set(['file', 'fileUrl', 'image', 'preview', 'link']);
+    const rawMedia =
+      (allowedCertFields.has(requestedField) && cert[requestedField]) ||
+      cert.file ||
+      cert.fileUrl ||
+      cert.image ||
+      cert.preview ||
+      cert.link ||
+      '';
+    const match = typeof rawMedia === 'string' ? rawMedia.match(/^data:([^;]+);base64,(.+)$/s) : null;
     if (match) {
       const mimeType = match[1] || 'application/pdf';
       const base64Data = match[2];
       const buf = Buffer.from(base64Data, 'base64');
       res.setHeader('Content-Type', mimeType);
       res.setHeader('Content-Length', buf.length);
-      res.setHeader('Content-Disposition', 'inline; filename="certificate.pdf"');
-      res.setHeader('Cache-Control', 'public, max-age=3600');
+      if (mimeType === 'application/pdf') {
+        res.setHeader('Content-Disposition', 'inline; filename="certificate.pdf"');
+      } else {
+        res.setHeader('Content-Disposition', 'inline');
+      }
+      const hasVersion = req.query.v !== undefined && String(req.query.v).trim() !== '';
+      res.setHeader(
+        'Cache-Control',
+        hasVersion ? 'public, max-age=31536000, immutable' : 'public, max-age=3600'
+      );
       return res.send(buf);
     }
     if (typeof rawMedia === 'string' && (rawMedia.startsWith('http') || rawMedia.startsWith('/'))) {
@@ -794,6 +885,17 @@ portfolioRouter.put('/certifications/:id', authenticateAdmin, handleMultipartFil
     const existing = await CertificationModel.findById(rawId);
 
     const bodyData = { ...(req.body || {}) };
+    if (!req.file && existing) {
+      for (const mediaField of ['file', 'fileUrl', 'image', 'preview', 'link']) {
+        if (
+          typeof bodyData[mediaField] === 'string' &&
+          bodyData[mediaField].includes('/api/certifications/') &&
+          bodyData[mediaField].includes('/file')
+        ) {
+          delete bodyData[mediaField];
+        }
+      }
+    }
 
     // When replacing the file: upload the new one to Cloudinary FIRST
     if (req.file) {
@@ -972,397 +1074,13 @@ portfolioRouter.delete('/certifications/:id', authenticateAdmin, async (req, res
   }
 });
 
-// One-time idempotent migration endpoint for old certificates in MongoDB Atlas
-portfolioRouter.post('/admin/migrate-certificates', authenticateAdmin, async (req, res) => {
-  try {
-    const allCerts = await CertificationModel.find();
-    let updatedCount = 0;
-    let skippedCount = 0;
-    const details = [];
-
-    for (const cert of allCerts) {
-      const docId = cert._id || cert.id;
-      if (!docId) {
-        skippedCount++;
-        continue;
-      }
-
-      // Already has publicId, resourceType, fileUrl, and fileType -> idempotent skip
-      if (cert.publicId && cert.resourceType && cert.fileUrl && cert.fileType) {
-        skippedCount++;
-        details.push({
-          id: String(docId),
-          title: cert.title,
-          status: 'skipped_already_migrated',
-          publicId: cert.publicId,
-        });
-        continue;
-      }
-
-      const candidateUrls = [
-        cert.fileUrl,
-        cert.file,
-        cert.image,
-        cert.preview,
-        cert.link,
-      ].filter((u) => typeof u === 'string' && u.trim());
-
-      let parsed = null;
-      for (const url of candidateUrls) {
-        parsed = parseCloudinaryUrl(url);
-        if (parsed) break;
-      }
-
-      // Do NOT modify documents that do not have a parseable Cloudinary URL
-      if (!parsed) {
-        skippedCount++;
-        details.push({
-          id: String(docId),
-          title: cert.title,
-          status: 'skipped_non_cloudinary_url',
-        });
-        continue;
-      }
-
-      let derivedOriginalName = cert.originalName || '';
-      if (!derivedOriginalName) {
-        try {
-          derivedOriginalName = path.basename(decodeURIComponent(new URL(parsed.fileUrl).pathname));
-        } catch {
-          derivedOriginalName = '';
-        }
-      }
-
-      const setFields = {
-        fileUrl: cert.fileUrl || parsed.fileUrl,
-        publicId: cert.publicId || parsed.publicId,
-        resourceType: cert.resourceType || parsed.resourceType,
-        fileType: cert.fileType || parsed.fileType,
-        ...(derivedOriginalName ? { originalName: derivedOriginalName } : {}),
-      };
-
-      await CertificationModel.updateOne({ _id: docId }, setFields);
-      updatedCount++;
-      details.push({
-        id: String(docId),
-        title: cert.title,
-        status: 'updated',
-        ...setFields,
-      });
-    }
-
-    console.log(
-      `[Migrate Certificates] Examined=${allCerts.length}, Updated=${updatedCount}, Skipped=${skippedCount}`
-    );
-
-    if (updatedCount > 0) {
-      await recordAuditLog({
-        req,
-        action: 'UPDATE',
-        collectionName: 'certifications',
-        targetId: 'migration_batch',
-        targetTitle: `Migrated ${updatedCount} legacy Cloudinary certificates (Skipped ${skippedCount})`,
-        modifiedFields: ['fileUrl', 'publicId', 'resourceType', 'fileType', 'originalName'],
-      });
-    }
-
-    return res.json({
-      success: true,
-      totalExamined: allCerts.length,
-      updatedCount,
-      skippedCount,
-      message: `Migration complete: ${updatedCount} certificate(s) updated, ${skippedCount} skipped.`,
-      details,
-    });
-  } catch (err) {
-    console.error('[Migrate Certificates Error]:', err);
-    return res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// One-time admin-only BULK UPLOAD migration endpoint that moves OLD certificate files
-// (not yet on Cloudinary) from local public/certificates or external URLs to Cloudinary
-portfolioRouter.post('/admin/bulk-upload-certificates', authenticateAdmin, async (req, res) => {
-  try {
-    const rawDryRun = req.body?.dryRun;
-    const dryRun = rawDryRun === false || rawDryRun === 'false' ? false : true;
-    const rawLimit = req.body?.limit;
-    const parsedLimit =
-      rawLimit !== undefined && rawLimit !== null && String(rawLimit).trim() !== ''
-        ? Number(rawLimit)
-        : null;
-    const hasValidLimit =
-      parsedLimit !== null && Number.isFinite(parsedLimit) && parsedLimit > 0;
-
-    if (!dryRun && !ensureCloudinaryConfigured()) {
-      return res.status(500).json({
-        success: false,
-        error:
-          'Cloudinary is not configured on the server. Please set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in environment variables before running the live upload.',
-      });
-    }
-
-    const allCerts = await CertificationModel.find();
-    let totalChecked = 0;
-    let eligible = 0;
-    let uploaded = 0;
-    let wouldUpload = 0;
-    let skipped = 0;
-    let failed = 0;
-    const results = [];
-
-    for (const cert of allCerts) {
-      totalChecked++;
-      const docId = cert._id || cert.id;
-      const docTitle = cert.title || String(docId || 'Untitled Certificate');
-
-      if (!docId) {
-        skipped++;
-        results.push({
-          _id: '',
-          title: docTitle,
-          oldSource: '',
-          status: 'skipped',
-          reason: 'Document has no _id',
-          newUrl: null,
-        });
-        continue;
-      }
-
-      // 1. Skip documents that already have a non-empty publicId
-      if (cert.publicId && String(cert.publicId).trim() !== '') {
-        skipped++;
-        results.push({
-          _id: String(docId),
-          title: docTitle,
-          oldSource: cert.legacyFileUrl || cert.fileUrl || cert.file || cert.image || '',
-          status: 'skipped',
-          reason: `Already on Cloudinary (publicId: ${cert.publicId})`,
-          newUrl: cert.fileUrl || cert.file || null,
-        });
-        continue;
-      }
-
-      // 2. Find usable old file reference in priority order: fileUrl, file, image, preview, link, credentialUrl
-      const candidateFields = [
-        cert.fileUrl,
-        cert.file,
-        cert.image,
-        cert.preview,
-        cert.link,
-        cert.credentialUrl,
-      ];
-
-      let oldSource = '';
-      let existingCloudinaryUrl = '';
-
-      for (const rawVal of candidateFields) {
-        if (typeof rawVal !== 'string') continue;
-        const val = rawVal.trim();
-        if (!val || val === '#' || val.startsWith('/api/certifications/')) continue;
-        if (parseCloudinaryUrl(val)) {
-          existingCloudinaryUrl = val;
-          break;
-        }
-        if (!oldSource) {
-          oldSource = val;
-        }
-      }
-
-      // Skip documents whose file is already a Cloudinary URL (handled by /api/admin/migrate-certificates)
-      if (existingCloudinaryUrl) {
-        skipped++;
-        results.push({
-          _id: String(docId),
-          title: docTitle,
-          oldSource: existingCloudinaryUrl,
-          status: 'skipped',
-          reason: 'File is already a Cloudinary URL (use Migrate Legacy Cloudinary URLs)',
-          newUrl: existingCloudinaryUrl,
-        });
-        continue;
-      }
-
-      // Skip documents that have no usable file reference
-      if (!oldSource) {
-        skipped++;
-        results.push({
-          _id: String(docId),
-          title: docTitle,
-          oldSource: '',
-          status: 'skipped',
-          reason: 'No usable file reference found in fileUrl, file, image, preview, or link',
-          newUrl: null,
-        });
-        continue;
-      }
-
-      // Enforce optional batch limit on eligible documents
-      if (hasValidLimit && eligible >= parsedLimit) {
-        skipped++;
-        results.push({
-          _id: String(docId),
-          title: docTitle,
-          oldSource,
-          status: 'skipped',
-          reason: `Skipped due to batch limit (${parsedLimit})`,
-          newUrl: null,
-        });
-        continue;
-      }
-
-      // Document is eligible for migration
-      eligible++;
-
-      // 3. Resolve & validate the old file (local path, Google Drive link, or public http/https URL)
-      const resolved = await resolveOldCertificateFile(oldSource, PROJECT_ROOT_DIR);
-      if (!resolved.valid) {
-        if (resolved.failureKind === 'skipped') {
-          skipped++;
-          results.push({
-            _id: String(docId),
-            title: docTitle,
-            oldSource,
-            status: 'skipped',
-            reason: resolved.error || 'Unsupported file type or size limit exceeded',
-            newUrl: null,
-          });
-        } else {
-          failed++;
-          results.push({
-            _id: String(docId),
-            title: docTitle,
-            oldSource,
-            status: 'failed',
-            reason: resolved.error || 'Could not resolve or download old file',
-            newUrl: null,
-          });
-        }
-        continue;
-      }
-
-      // 4. Dry-run mode: report "would-upload" without uploading or modifying MongoDB
-      if (dryRun) {
-        wouldUpload++;
-        results.push({
-          _id: String(docId),
-          title: docTitle,
-          oldSource,
-          status: 'would-upload',
-          reason: `Valid ${resolved.fileType.toUpperCase()} (${(resolved.size / 1024).toFixed(1)} KB, ${resolved.originalName}) ready to upload`,
-          newUrl: null,
-        });
-        continue;
-      }
-
-      // 5. Live run (dryRun === false): upload sequentially to Cloudinary & update MongoDB with $set
-      let uploadedAsset = null;
-      try {
-        uploadedAsset = await uploadBufferToCloudinary(
-          {
-            buffer: resolved.buffer,
-            originalname: resolved.originalName,
-            mimetype: resolved.mimetype,
-            size: resolved.size,
-          },
-          CLOUDINARY_CERTIFICATES_FOLDER
-        );
-
-        const nowIso = new Date().toISOString();
-        const setFields = {
-          fileUrl: uploadedAsset.fileUrl,
-          publicId: uploadedAsset.publicId,
-          resourceType: uploadedAsset.resourceType,
-          fileType: uploadedAsset.fileType,
-          originalName: uploadedAsset.originalName,
-          updatedAt: nowIso,
-        };
-
-        // Preserve original value in legacyFileUrl only if not already set
-        if (!cert.legacyFileUrl) {
-          setFields.legacyFileUrl = oldSource;
-        }
-
-        // Update legacy link fields (file, image, preview, link) ONLY IF they were pointing to the old file
-        for (const legacyField of ['file', 'image', 'preview', 'link']) {
-          if (typeof cert[legacyField] === 'string' && cert[legacyField].trim() === oldSource) {
-            setFields[legacyField] = uploadedAsset.fileUrl;
-          }
-        }
-
-        const updatedDoc = await CertificationModel.updateOne({ _id: docId }, setFields);
-        if (!updatedDoc) {
-          throw new Error('MongoDB updateOne returned no matching document.');
-        }
-
-        uploaded++;
-        results.push({
-          _id: String(docId),
-          title: docTitle,
-          oldSource,
-          status: 'uploaded',
-          reason: `Uploaded ${resolved.fileType.toUpperCase()} (${(resolved.size / 1024).toFixed(1)} KB) to ${uploadedAsset.publicId}`,
-          newUrl: uploadedAsset.fileUrl,
-        });
-      } catch (uploadOrDbErr) {
-        // If DB update failed after Cloudinary upload, delete the just-uploaded Cloudinary file (no orphans)
-        if (uploadedAsset?.publicId) {
-          await deleteFromCloudinary(uploadedAsset.publicId, uploadedAsset.resourceType).catch(() => {});
-        }
-        failed++;
-        results.push({
-          _id: String(docId),
-          title: docTitle,
-          oldSource,
-          status: 'failed',
-          reason: uploadOrDbErr.message || 'Upload or database update failed',
-          newUrl: null,
-        });
-      }
-
-      // Small sequential delay to avoid Cloudinary / network rate limits
-      await new Promise((resolve) => setTimeout(resolve, 180));
-    }
-
-    console.log(
-      `[Bulk Upload Certificates] dryRun=${dryRun}, totalChecked=${totalChecked}, eligible=${eligible}, uploaded=${uploaded}, wouldUpload=${wouldUpload}, skipped=${skipped}, failed=${failed}`
-    );
-
-    if (!dryRun && uploaded > 0) {
-      await recordAuditLog({
-        req,
-        action: 'UPDATE',
-        collectionName: 'certifications',
-        targetId: 'bulk_upload_certificates',
-        targetTitle: `Bulk uploaded ${uploaded} old certificate(s) to Cloudinary (Skipped: ${skipped}, Failed: ${failed})`,
-        modifiedFields: ['fileUrl', 'publicId', 'resourceType', 'fileType', 'originalName', 'legacyFileUrl'],
-      });
-    }
-
-    return res.json({
-      success: true,
-      dryRun,
-      totalChecked,
-      eligible,
-      uploaded,
-      wouldUpload,
-      skipped,
-      failed,
-      results,
-      documents: results,
-    });
-  } catch (err) {
-    console.error('[Bulk Upload Certificates Error]:', err);
-    return res.status(500).json({ success: false, error: err.message });
-  }
-});
-
 // ==========================================
 // 3. EDUCATION (MongoDB Read: Public | Write: Authenticated Admin Only)
 // ==========================================
 
 portfolioRouter.get('/education', async (_req, res) => {
   try {
+    await db.ensureFresh(false);
     const education = await EducationModel.find();
     res.json({ success: true, count: education.length, data: education });
   } catch (err) {
@@ -1494,6 +1212,7 @@ portfolioRouter.delete('/education/:id', authenticateAdmin, async (req, res) => 
 
 portfolioRouter.get('/experience', async (_req, res) => {
   try {
+    await db.ensureFresh(false);
     let experience = await ExperienceModel.find();
     if (!experience || experience.length === 0) {
       await db.syncInitialExperiences();
@@ -1628,6 +1347,7 @@ portfolioRouter.delete('/experience/:id', authenticateAdmin, async (req, res) =>
 
 portfolioRouter.get('/skills', async (_req, res) => {
   try {
+    await db.ensureFresh(false);
     let skills = await SkillModel.find();
     if (!skills || skills.length === 0) {
       await db.syncInitialSkills();
@@ -1770,8 +1490,9 @@ portfolioRouter.delete('/skills/:id', authenticateAdmin, async (req, res) => {
 
 portfolioRouter.get('/profile', async (_req, res) => {
   try {
+    await db.ensureFresh(false);
     const profile = await ProfileModel.get();
-    res.json({ success: true, data: profile });
+    res.json({ success: true, data: optimizeProfileForWire(profile) });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1780,8 +1501,18 @@ portfolioRouter.get('/profile', async (_req, res) => {
 portfolioRouter.put('/profile', authenticateAdmin, async (req, res) => {
   try {
     const existing = await ProfileModel.get();
+    const incoming = { ...(req.body || {}) };
+    // Never overwrite stored base64 media in MongoDB with its own /api/profile/media/ proxy URL
+    for (const mediaField of ['heroImage', 'aboutImage', 'logoImage', 'resumeUrl']) {
+      if (
+        typeof incoming[mediaField] === 'string' &&
+        incoming[mediaField].includes('/api/profile/media/')
+      ) {
+        delete incoming[mediaField];
+      }
+    }
     const updated = await ProfileModel.update({
-      ...req.body,
+      ...incoming,
       authorUid: req.user?.username || 'admin',
       updatedAt: new Date().toISOString(),
     });
@@ -1793,9 +1524,13 @@ portfolioRouter.put('/profile', authenticateAdmin, async (req, res) => {
       targetTitle: `Profile & Photos Configuration (${updated?.name || 'Sachin Kumar'})`,
       before: existing,
       after: updated,
-      modifiedFields: Object.keys(req.body || {}),
+      modifiedFields: Object.keys(incoming),
     });
-    res.json({ success: true, data: updated, message: 'Profile updated in MongoDB' });
+    res.json({
+      success: true,
+      data: optimizeProfileForWire(updated),
+      message: 'Profile updated in MongoDB',
+    });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1807,7 +1542,8 @@ portfolioRouter.put('/profile', authenticateAdmin, async (req, res) => {
 
 portfolioRouter.get('/resume', async (_req, res) => {
   try {
-    const profile = await ProfileModel.get();
+    await db.ensureFresh(false);
+    const profile = optimizeProfileForWire(await ProfileModel.get());
     const resumeData = profile?.resume || {
       fileUrl: profile?.resumeUrl || '',
       publicId: profile?.resumePublicId || '',
@@ -1901,7 +1637,7 @@ const handleSaveOrReplaceResume = async (req, res) => {
     return res.json({
       success: true,
       message: 'Resume uploaded to Cloudinary and saved to MongoDB!',
-      data: updatedProfile,
+      data: optimizeProfileForWire(updatedProfile),
       resume: resumeMetadata,
     });
   } catch (err) {
@@ -1976,7 +1712,7 @@ portfolioRouter.delete('/resume', authenticateAdmin, async (req, res) => {
       success: true,
       cloudinaryDeleted,
       notice: cloudinaryNotice,
-      data: updatedProfile,
+      data: optimizeProfileForWire(updatedProfile),
       message: cloudinaryNotice || 'Resume removed from Cloudinary and cleared in MongoDB.',
     });
   } catch (err) {
@@ -1988,7 +1724,7 @@ portfolioRouter.delete('/resume', authenticateAdmin, async (req, res) => {
 // 7. Dynamic MongoDB Atlas Connection Test & Switch
 // ==========================================
 
-portfolioRouter.post('/mongo/connect', async (req, res) => {
+portfolioRouter.post('/mongo/connect', authenticateAdmin, async (req, res) => {
   try {
     const { uri } = req.body || {};
     const result = await db.connectToRealMongo(uri ? String(uri).trim() : null);

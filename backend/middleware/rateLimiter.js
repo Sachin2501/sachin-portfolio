@@ -49,11 +49,11 @@ export const contactRateLimiter = rateLimit({
 /**
  * 3. Auth & Sensitive MongoDB Connection Limiter
  * Protects admin passcode verification and live MongoDB Atlas connection tests.
- * Window: 15 minutes, Limit: 250 attempts per IP.
+ * Window: 15 minutes, Limit: 25 attempts per IP.
  */
 export const authRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 250,
+  max: 25,
   standardHeaders: true,
   legacyHeaders: false,
   message: {

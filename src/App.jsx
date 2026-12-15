@@ -89,7 +89,7 @@ export const App = () => {
   }, []);
 
   return (
-    <PortfolioProvider>
+    <PortfolioProvider isAdminView={currentView === 'admin'}>
       {currentView === 'admin' ? (
         <AdminApp onNavigateToFrontend={handleNavigateToFrontend} />
       ) : (

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Activity } from 'lucide-react';
 import { SectionTechBackground } from './SectionTechBackground.jsx';
 import { buildApiUrl } from '../../config/api.js';
+import { isUserIdle, subscribeUserIdleResume } from '../../hooks/useDataVersionSync.js';
 
 // Offline-only fallback activities covering Pushes, Created, and Other (used only if both Backend Proxy and GitHub API are unreachable)
 const fallbackActivities = [
@@ -385,28 +386,19 @@ export const GitHubContributions = () => {
     };
   }, [username]);
 
+  const lastFetchedAtRef = useRef(0);
+  const GITHUB_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+
   const fetchData = useCallback(
     async (forceRefresh = false) => {
       setIsLoading(true);
       setIsRateLimited(false);
 
       try {
-        const ts = Date.now();
-        let backendRes = null;
-        if (forceRefresh) {
-          backendRes = await fetch(buildApiUrl(`/api/github/${username}/revalidate?_t=${ts}`), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username }),
-            cache: 'no-store',
-          }).catch(() => null);
-        }
-        if (!backendRes || !backendRes.ok) {
-          const query = forceRefresh ? `?refresh=1&_t=${ts}` : `?_t=${ts}`;
-          backendRes = await fetch(buildApiUrl(`/api/github/${username}${query}`), {
-            cache: 'no-store',
-          }).catch(() => null);
-        }
+        const query = forceRefresh ? '?refresh=1' : '';
+        const backendRes = await fetch(buildApiUrl(`/api/github/${username}${query}`), {
+          ...(forceRefresh ? { cache: 'no-store' } : {}),
+        }).catch(() => null);
 
         let result = null;
         if (backendRes && backendRes.ok) {
@@ -448,6 +440,7 @@ export const GitHubContributions = () => {
           setEvents((prev) => (prev.length > 0 ? prev : fallbackActivities));
         }
 
+        lastFetchedAtRef.current = Date.now();
         setLastUpdated(result?.syncedAt ? new Date(result.syncedAt) : new Date());
       } catch (err) {
         console.warn('GitHub real-time sync fallback note:', err);
@@ -459,31 +452,50 @@ export const GitHubContributions = () => {
     [username, fetchDirectFromGitHub]
   );
 
-  // Initial fetch + real-time 60s polling + window focus re-sync
+  // Fetch once on load, and refresh at most every 5 minutes while the tab is visible and user is active
   useEffect(() => {
     fetchData(false);
 
     const pollInterval = setInterval(() => {
-      fetchData(false);
-    }, 60 * 1000);
+      if (
+        document.visibilityState === 'visible' &&
+        !isUserIdle() &&
+        Date.now() - lastFetchedAtRef.current >= GITHUB_REFRESH_INTERVAL_MS
+      ) {
+        fetchData(false);
+      }
+    }, GITHUB_REFRESH_INTERVAL_MS);
 
     const tickInterval = setInterval(() => {
       setTimeTick((t) => t + 1);
-    }, 30 * 1000);
+    }, 60 * 1000);
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - lastFetchedAtRef.current >= GITHUB_REFRESH_INTERVAL_MS
+      ) {
         fetchData(false);
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
+    const unsubscribeIdleResume = subscribeUserIdleResume(() => {
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - lastFetchedAtRef.current >= GITHUB_REFRESH_INTERVAL_MS
+      ) {
+        fetchData(false);
+      }
+    });
+
     return () => {
       clearInterval(pollInterval);
       clearInterval(tickInterval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      unsubscribeIdleResume();
     };
-  }, [fetchData]);
+  }, [fetchData, GITHUB_REFRESH_INTERVAL_MS]);
 
   const formatRelativeTime = (isoString) => {
     if (!isoString) return 'recently';

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { authenticateAdmin } from '../middleware/auth.js';
 
 export const githubRouter = Router();
 
@@ -12,7 +13,85 @@ const GITHUB_CACHE_FILE = path.join(DATA_DIR, 'github_cache.json');
 
 // Persistent + in-memory cache per username to prevent GitHub API rate limits from degrading the feed
 const githubCache = new Map();
-const CACHE_TTL_MS = 60 * 1000; // 60 seconds fresh TTL
+const CACHE_TTL_MS = process.env.VERCEL ? 5 * 60 * 1000 : 60 * 1000; // 5m on Vercel, 60s locally
+const MIN_REFRESH_GAP_MS = 30 * 1000; // Minimum 30s gap before hitting GitHub again on ?refresh=1 / revalidate
+
+const REPO_WHITELIST_FIELDS = [
+  'id',
+  'name',
+  'full_name',
+  'html_url',
+  'url',
+  'description',
+  'language',
+  'stargazers_count',
+  'forks_count',
+  'watchers_count',
+  'open_issues_count',
+  'size',
+  'topics',
+  'homepage',
+  'fork',
+  'archived',
+  'default_branch',
+  'created_at',
+  'updated_at',
+  'pushed_at',
+  'license',
+];
+
+function sanitizeRepo(repo) {
+  if (!repo || typeof repo !== 'object') return repo;
+  const slim = {};
+  for (const key of REPO_WHITELIST_FIELDS) {
+    if (repo[key] !== undefined) {
+      if (key === 'license' && repo.license && typeof repo.license === 'object') {
+        slim.license = {
+          key: repo.license.key || null,
+          name: repo.license.name || null,
+          spdx_id: repo.license.spdx_id || null,
+        };
+      } else {
+        slim[key] = repo[key];
+      }
+    }
+  }
+  return slim;
+}
+
+function sanitizeEvent(ev) {
+  if (!ev || typeof ev !== 'object') return ev;
+  const { actor: _actor, org: _org, public: _pub, ...rest } = ev;
+  if (rest.payload && typeof rest.payload === 'object') {
+    const cleanPayload = { ...rest.payload };
+    if (Array.isArray(cleanPayload.commits)) {
+      cleanPayload.commits = cleanPayload.commits.map((c) => ({
+        sha: c?.sha,
+        message: c?.message,
+        ...(c?.url ? { url: c.url } : {}),
+      }));
+    }
+    if (cleanPayload.pull_request && typeof cleanPayload.pull_request === 'object') {
+      cleanPayload.pull_request = {
+        number: cleanPayload.pull_request.number,
+        title: cleanPayload.pull_request.title,
+        state: cleanPayload.pull_request.state,
+        html_url: cleanPayload.pull_request.html_url,
+      };
+    }
+    rest.payload = cleanPayload;
+  }
+  return rest;
+}
+
+function sanitizeCachedPayload(payload) {
+  if (!payload || typeof payload !== 'object') return payload;
+  return {
+    ...payload,
+    repos: Array.isArray(payload.repos) ? payload.repos.map(sanitizeRepo) : [],
+    events: Array.isArray(payload.events) ? payload.events.map(sanitizeEvent) : [],
+  };
+}
 
 function loadDiskGitHubCache() {
   try {
@@ -24,7 +103,7 @@ function loadDiskGitHubCache() {
           if (entry && entry.payload) {
             githubCache.set(key.toLowerCase(), {
               timestamp: entry.timestamp || Date.now(),
-              payload: entry.payload,
+              payload: sanitizeCachedPayload(entry.payload),
             });
           }
         }
@@ -36,6 +115,9 @@ function loadDiskGitHubCache() {
 }
 
 function saveDiskGitHubCache() {
+  if (process.env.VERCEL) {
+    return;
+  }
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -85,15 +167,26 @@ async function fetchLiveGitHubPayload(rawUsername = 'Sachin2501', forceRefresh =
   const username = (rawUsername || 'Sachin2501').trim();
   const cacheKey = username.toLowerCase();
   const cached = githubCache.get(cacheKey);
+  const ageMs = cached?.timestamp ? Date.now() - cached.timestamp : Infinity;
 
-  // Serve fresh cache if within TTL and not a forced refresh
-  if (!forceRefresh && cached?.payload && Date.now() - cached.timestamp < CACHE_TTL_MS) {
-    return {
-      ...cached.payload,
-      cached: true,
-      isRateLimited: false,
-      syncedAt: cached.payload.syncedAt || new Date().toISOString(),
-    };
+  // Serve fresh cache if within TTL (or within the 30s minimum gap on forced refresh/revalidate)
+  if (cached?.payload) {
+    if (!forceRefresh && ageMs < CACHE_TTL_MS) {
+      return {
+        ...cached.payload,
+        cached: true,
+        isRateLimited: false,
+        syncedAt: cached.payload.syncedAt || new Date().toISOString(),
+      };
+    }
+    if (forceRefresh && ageMs < MIN_REFRESH_GAP_MS) {
+      return {
+        ...cached.payload,
+        cached: true,
+        isRateLimited: false,
+        syncedAt: cached.payload.syncedAt || new Date().toISOString(),
+      };
+    }
   }
 
   const ghHeaders = getHeaders();
@@ -464,20 +557,23 @@ async function fetchLiveGitHubPayload(rawUsername = 'Sachin2501', forceRefresh =
       ? contribResp.data
       : cached?.payload?.contributions || null;
 
+  const slimRepos = sortedRepos.map(sanitizeRepo);
+  const slimEvents = balancedEvents.map(sanitizeEvent);
+
   const payload = {
     success: true,
     username,
-    isRateLimited: isRateLimited && balancedEvents.length === 0,
+    isRateLimited: isRateLimited && slimEvents.length === 0,
     cached: false,
     revalidated: Boolean(forceRefresh),
     syncedAt,
     revalidatedAt: syncedAt,
     profile,
-    repos: sortedRepos,
-    events: balancedEvents,
+    repos: slimRepos,
+    events: slimEvents,
     contributions,
     validation: {
-      isValid: Boolean(profile || sortedRepos.length > 0 || balancedEvents.length > 0),
+      isValid: Boolean(profile || slimRepos.length > 0 || slimEvents.length > 0),
       consistent: true,
       checkedAt: syncedAt,
     },
@@ -518,7 +614,10 @@ githubRouter.get('/contributions', async (req, res) => {
   }
 });
 
-githubRouter.post(['/revalidate', '/contributions/revalidate', '/:username/revalidate'], async (req, res) => {
+githubRouter.post(
+  ['/revalidate', '/contributions/revalidate', '/:username/revalidate'],
+  authenticateAdmin,
+  async (req, res) => {
   const username = (
     req.params.username ||
     req.body?.username ||

@@ -67,31 +67,6 @@ export const AdminTopBar = ({
     ? currentUser.email.split('@')[0]
     : 'Admin';
 
-  const handleMasterAccessClick = async () => {
-    try {
-      const res = await fetch(buildApiUrl('/api/auth/verify'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: 'admin123' }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.token) {
-          localStorage.setItem('portfolio_admin_token', data.token);
-        }
-        if (data.user) {
-          localStorage.setItem('portfolio_admin_user', JSON.stringify(data.user));
-        }
-      } else {
-        localStorage.setItem('portfolio_admin_token', 'master_bypass_session_active');
-      }
-    } catch {
-      localStorage.setItem('portfolio_admin_token', 'master_bypass_session_active');
-    }
-    setDevAdminBypass(true);
-    showToast('Master Admin Access enabled!');
-  };
-
   return (
     <>
       <header className="admin-portal-header">

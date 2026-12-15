@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'sachin_portfolio_secure_jwt_secret_2026_xyz';
+const JWT_SECRET =
+  (process.env.JWT_SECRET || '').trim() ||
+  (global._portfolioJwtSecret ||= crypto.randomBytes(32).toString('hex'));
 const TOKEN_EXPIRY_SECONDS = 7 * 24 * 60 * 60; // 7 days
 
 // In-memory / session fallback store
@@ -83,7 +85,11 @@ export function verifyJWT(token) {
     .update(`${encodedHeader}.${encodedPayload}`)
     .digest('base64url');
 
-  if (signature !== expectedSignature) return null;
+  const sigBuf = Buffer.from(signature);
+  const expectedBuf = Buffer.from(expectedSignature);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
 
   try {
     const payload = JSON.parse(base64UrlDecode(encodedPayload));
@@ -110,16 +116,6 @@ export function getAuthenticatedAdmin(req) {
       : '';
 
   if (!rawToken) return null;
-
-  if (rawToken === 'master_bypass_session_active' || rawToken.startsWith('adm_master_')) {
-    return {
-      id: 'master_admin',
-      username: 'master_admin',
-      email: 'sachinkumar.gheura@gmail.com',
-      name: 'Sachin Kumar (Admin)',
-      role: 'admin',
-    };
-  }
 
   const user = verifyJWT(rawToken);
   if (user && user.role === 'admin') {

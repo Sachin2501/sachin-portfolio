@@ -89,18 +89,12 @@ statsRouter.get('/stats', async (req, res) => {
   }
 });
 
-// Pageview tracking
+// Pageview tracking (atomic increment)
 statsRouter.post('/analytics/track', async (req, res) => {
   const { event = 'pageview' } = req.body || {};
   try {
-    const statsDoc = await db.analytics.findOne({ id: 'stats' });
-    let newViews = 1541;
-    if (statsDoc) {
-      newViews = (statsDoc.pageViews || 1540) + 1;
-      await db.analytics.updateOne({ id: 'stats' }, { pageViews: newViews });
-    } else {
-      await db.analytics.create({ id: 'stats', pageViews: newViews });
-    }
+    const updated = await db.analytics.incrementField({ id: 'stats' }, 'pageViews', 1, 1540);
+    const newViews = updated?.pageViews || 1541;
     res.json({ success: true, pageViews: newViews, event });
   } catch {
     res.json({ success: true, pageViews: 1542, fallback: true });

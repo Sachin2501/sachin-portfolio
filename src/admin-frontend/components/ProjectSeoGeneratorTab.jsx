@@ -23,6 +23,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { buildApiUrl } from '../../config/api.js';
+import { getDeleteHeaders } from '../../context/PortfolioBackendContext.jsx';
 
 export const ProjectSeoGeneratorTab = ({
   projectsList,
@@ -198,7 +199,10 @@ export const ProjectSeoGeneratorTab = ({
       setRealtimeDbState((prev) => ({ ...prev, isSyncing: true }));
       const start = performance.now();
       try {
-        const res = await fetch(buildApiUrl('/api/seo'), { cache: 'no-store' }).catch(() => null);
+        const res = await fetch(buildApiUrl('/api/seo?fresh=1'), {
+          cache: 'no-store',
+          headers: getDeleteHeaders(),
+        }).catch(() => null);
         const latencyMs = Math.max(1, Math.round(performance.now() - start));
 
         if (res && res.ok) {
@@ -238,9 +242,10 @@ export const ProjectSeoGeneratorTab = ({
         }
 
         // Fallback to /api/projects if /api/seo is not available
-        const projRes = await fetch(buildApiUrl('/api/projects'), { cache: 'no-store' }).catch(
-          () => null
-        );
+        const projRes = await fetch(buildApiUrl('/api/projects?fresh=1'), {
+          cache: 'no-store',
+          headers: getDeleteHeaders(),
+        }).catch(() => null);
         if (projRes && projRes.ok) {
           const projJson = await projRes.json().catch(() => ({}));
           const list = Array.isArray(projJson.data) ? projJson.data : [];
@@ -282,12 +287,9 @@ export const ProjectSeoGeneratorTab = ({
     [backendHealth, isBackendConnected, portfolioPing?.latencyMs, projectsList]
   );
 
-  // Poll real-time database every 8 seconds and listen for BroadcastChannel updates
+  // Initial database sync and BroadcastChannel listener (no fast polling interval)
   useEffect(() => {
     syncSeoFromDatabase();
-    const interval = setInterval(() => {
-      syncSeoFromDatabase(false);
-    }, 8000);
 
     let bc = null;
     if (typeof BroadcastChannel !== 'undefined') {
@@ -302,7 +304,6 @@ export const ProjectSeoGeneratorTab = ({
     }
 
     return () => {
-      clearInterval(interval);
       if (bc) {
         try {
           bc.close();

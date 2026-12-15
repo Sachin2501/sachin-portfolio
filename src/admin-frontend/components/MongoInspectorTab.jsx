@@ -18,7 +18,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { buildApiUrl } from '../../config/api.js';
-import { getAuthHeaders, usePortfolioBackend } from '../../context/PortfolioBackendContext.jsx';
+import { getAuthHeaders, getDeleteHeaders, usePortfolioBackend } from '../../context/PortfolioBackendContext.jsx';
 
 export const formatUptimeDuration = (totalSeconds) => {
   const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
@@ -63,8 +63,8 @@ export const MongoInspectorTab = ({
   const [isTestingAllApis, setIsTestingAllApis] = useState(false);
   const [activeInspectorJson, setActiveInspectorJson] = useState(null);
 
-  // Real-time /api/portfolio periodic heartbeat state
-  const [autoPingEnabled, setAutoPingEnabled] = useState(true);
+  // Real-time /api/portfolio periodic heartbeat state (opt-in 60s polling)
+  const [autoPingEnabled, setAutoPingEnabled] = useState(false);
   const [livePortfolioPing, setLivePortfolioPing] = useState({
     state: 'checking', // 'online' | 'degraded' | 'offline' | 'checking'
     ok: true,
@@ -121,9 +121,10 @@ export const MongoInspectorTab = ({
 
     const startTime = performance.now();
     try {
-      const res = await fetch(buildApiUrl('/api/portfolio'), {
+      const res = await fetch(buildApiUrl('/api/portfolio?sync=1&light=1'), {
         method: 'GET',
         cache: 'no-store',
+        headers: getDeleteHeaders(),
       }).catch(() => null);
 
       let latencyMs = Math.max(1, Math.round(performance.now() - startTime));
@@ -330,13 +331,15 @@ export const MongoInspectorTab = ({
     fallbackTotalDocuments,
   ]);
 
-  // Run initial ping immediately and poll /api/portfolio every 8 seconds when autoPingEnabled is true
+  // Run initial ping immediately and poll /api/portfolio every 60 seconds when autoPingEnabled is true and tab is visible
   useEffect(() => {
     pingPortfolioEndpoint();
     if (!autoPingEnabled) return undefined;
     const intervalId = setInterval(() => {
-      pingPortfolioEndpoint();
-    }, 8000);
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        pingPortfolioEndpoint();
+      }
+    }, 60000);
     return () => clearInterval(intervalId);
   }, [autoPingEnabled, pingPortfolioEndpoint]);
 
@@ -473,7 +476,10 @@ export const MongoInspectorTab = ({
     }));
     const startTime = performance.now();
     try {
-      const res = await fetch(buildApiUrl(ep.path), { cache: 'no-store' }).catch(() => null);
+      const res = await fetch(buildApiUrl(ep.path), {
+        cache: 'no-store',
+        headers: getDeleteHeaders(),
+      }).catch(() => null);
       let latencyMs = Math.max(1, Math.round(performance.now() - startTime));
       let data = res ? await res.json().catch(() => ({})) : {};
       let isOk = Boolean(res && res.ok);
@@ -613,7 +619,7 @@ export const MongoInspectorTab = ({
       avgLatencyMs: activePing.avgLatencyMs !== null ? `${activePing.avgLatencyMs}ms` : null,
       uptimeSeconds: effectiveUptimeSeconds,
       uptimeFormatted: formattedUptime,
-      autoPollingInterval: autoPingEnabled ? '8s' : 'paused',
+      autoPollingInterval: autoPingEnabled ? '60s' : 'paused',
       pingsCompleted: activePing.pingCount,
       lastCheckedAt: activePing.lastCheckedAt || 'just now',
     },
@@ -729,10 +735,10 @@ export const MongoInspectorTab = ({
               type="button"
               className={`btn-auto-ping-toggle ${autoPingEnabled ? 'active' : ''}`}
               onClick={() => setAutoPingEnabled((prev) => !prev)}
-              title="Toggle periodic 8-second /api/portfolio health polling"
+              title="Toggle periodic 60-second /api/portfolio health polling"
             >
               <span className={`toggle-dot ${autoPingEnabled ? 'on' : 'off'}`} />
-              <span>{autoPingEnabled ? 'Auto-Ping (8s): ON' : 'Auto-Ping: PAUSED'}</span>
+              <span>{autoPingEnabled ? 'Auto-Ping (60s): ON' : 'Auto-Ping: PAUSED'}</span>
             </button>
             <button
               type="button"

@@ -12,29 +12,30 @@ import crypto from 'crypto';
 
 export const authRouter = Router();
 
-// Reusable password verification helper
+const DEFAULT_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'sachinkumar.gheura@gmail.com').trim().toLowerCase();
+
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+// Reusable password verification helper (salted SHA-256 or legacy bare SHA-256 only; no hardcoded passwords)
 export function verifyPassword(inputPassword, user) {
-  if (!user || !inputPassword) return false;
+  if (!user || typeof inputPassword !== 'string' || !inputPassword) return false;
 
   // 1. Salted SHA-256
   if (user.passwordSalt && user.passwordHash) {
     const computed = hashPassword(inputPassword, user.passwordSalt);
-    if (computed === user.passwordHash) return true;
+    if (safeEqual(computed, String(user.passwordHash))) return true;
   }
 
-  // 2. Bare SHA-256
-  const bareSha256 = crypto.createHash('sha256').update(inputPassword).digest('hex');
-  if (user.passwordHash === bareSha256) return true;
-
-  // 3. Plaintext match
-  if (user.password && user.password === inputPassword) return true;
-
-  // 4. Default admin pre-seeded fallback
-  const isDefaultAdmin =
-    (user.username && user.username.toLowerCase() === 'admin') ||
-    (user.email && user.email.toLowerCase() === 'sachinkumar.gheura@gmail.com');
-  if (isDefaultAdmin && (inputPassword === 'admin123' || inputPassword === 'sachin2026')) {
-    return true;
+  // 2. Legacy bare SHA-256 (only if no salt was stored)
+  if (!user.passwordSalt && user.passwordHash) {
+    const bareSha256 = crypto.createHash('sha256').update(inputPassword).digest('hex');
+    if (safeEqual(bareSha256, String(user.passwordHash))) return true;
   }
 
   return false;
@@ -48,13 +49,13 @@ authRouter.post('/register', async (_req, res) => {
   });
 });
 
-// 2. LOGIN WITH USERNAME OR EMAIL AND PASSWORD (Verified in MongoDB)
+// 2. LOGIN WITH USERNAME OR EMAIL AND PASSWORD (Verified in MongoDB or env ADMIN_PASSWORD)
 authRouter.post('/login', async (req, res) => {
   try {
     const { identifier, username, email, password } = req.body || {};
     const loginKey = String(identifier || username || email || '').trim().toLowerCase();
 
-    if (!loginKey || !password) {
+    if (!loginKey || typeof password !== 'string' || !password) {
       return res.status(400).json({
         success: false,
         error: 'Please enter your username/email and password.',
@@ -72,27 +73,31 @@ authRouter.post('/login', async (req, res) => {
 
     let user = matchingUsers.find((u) => verifyPassword(password, u)) || matchingUsers[0];
 
-    // Fallback: if default admin credentials used
+    const hasExistingAdmin = allUsers.some((u) => (u.role || 'admin') === 'admin');
+    const envInitialPassword = (process.env.ADMIN_INITIAL_PASSWORD || '').trim();
+    const isAdminLoginKey =
+      loginKey === 'admin' ||
+      loginKey === DEFAULT_ADMIN_EMAIL;
+
+    // Only allow ADMIN_INITIAL_PASSWORD bootstrap login when no admin account exists in the database yet
     if (
-      (!user || !verifyPassword(password, user)) &&
-      (loginKey === 'admin' ||
-        loginKey === 'sachinkumar' ||
-        loginKey === 'sachin_admin' ||
-        loginKey === 'sachinkumar.gheura@gmail.com') &&
-      (password === 'admin123' || password === 'sachin2026' || password === 'Admin@Sachin2025')
+      !hasExistingAdmin &&
+      envInitialPassword &&
+      isAdminLoginKey &&
+      safeEqual(password, envInitialPassword)
     ) {
-      user = matchingUsers[0] || {
+      user = {
         id: 'admin_default',
         _id: 'admin_default',
         username: 'admin',
-        email: 'sachinkumar.gheura@gmail.com',
+        email: DEFAULT_ADMIN_EMAIL,
         name: 'Sachin Kumar (Admin)',
         role: 'admin',
       };
     } else if (!user) {
       return res.status(401).json({
         success: false,
-        error: 'User not found. Please register first or check your username/email.',
+        error: 'Invalid username/email or password.',
       });
     } else if (!verifyPassword(password, user)) {
       return res.status(401).json({
@@ -104,7 +109,7 @@ authRouter.post('/login', async (req, res) => {
     const safeUser = {
       id: user.id || user._id,
       username: user.username || 'admin',
-      email: user.email || 'sachinkumar.gheura@gmail.com',
+      email: user.email || DEFAULT_ADMIN_EMAIL,
       name: user.name || 'Sachin Kumar (Admin)',
       role: user.role || 'admin',
     };
@@ -139,22 +144,6 @@ authRouter.get('/me', (req, res) => {
     });
   }
 
-  if (token === 'master_bypass_session_active' || token.startsWith('adm_master_')) {
-    const adminUser = {
-      id: 'admin_master_1',
-      username: 'admin',
-      email: 'sachinkumar.gheura@gmail.com',
-      name: 'Sachin Kumar (Admin)',
-      role: 'admin',
-    };
-    const jwtToken = createJWT(adminUser);
-    return res.json({
-      success: true,
-      user: adminUser,
-      token: jwtToken,
-    });
-  }
-
   const user = verifyJWT(token);
 
   if (user) {
@@ -180,28 +169,24 @@ authRouter.post('/logout', (req, res) => {
   return res.json({ success: true, message: 'Logged out successfully.' });
 });
 
-// 5. MASTER PASSCODE / VERIFY FALLBACK (Returns Signed JWT)
+// 5. ENV-CONFIGURED PASSCODE VERIFY (Returns Signed JWT only when ADMIN_PASSCODE env var matches)
 authRouter.post('/verify', (req, res) => {
-  const { passcode, email } = req.body || {};
-  const validAdminEmails = [
-    'sachinkumar.gheura@gmail.com',
-    'admin@sachinkumar.dev',
-    'sachin@portfolio.dev',
-    'sachin@portfolio',
-  ];
-  const isValidEmail = email && validAdminEmails.includes(String(email).toLowerCase());
-  const isValidPasscode =
-    passcode === 'admin123' ||
-    passcode === 'sachin2026' ||
-    passcode === 'Admin@Sachin2025' ||
-    passcode === 'master';
+  const { passcode } = req.body || {};
+  const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
 
-  if (isValidEmail || isValidPasscode) {
+  if (!envPasscode) {
+    return res.status(403).json({
+      success: false,
+      error: 'Passcode login is disabled. Sign in with your admin username/password or configure ADMIN_PASSCODE on the server.',
+    });
+  }
+
+  if (typeof passcode === 'string' && safeEqual(passcode, envPasscode)) {
     const safeUser = {
       id: 'master_admin',
-      username: 'master_admin',
-      email: email || 'sachinkumar.gheura@gmail.com',
-      name: 'Sachin Kumar (Master Admin)',
+      username: 'admin',
+      email: DEFAULT_ADMIN_EMAIL,
+      name: 'Sachin Kumar (Admin)',
       role: 'admin',
     };
     const token = createJWT(safeUser);
@@ -221,7 +206,7 @@ authRouter.post('/verify', (req, res) => {
   });
 });
 
-// 6. CHANGE PASSWORD (For authenticated or credential-verified admins)
+// 6. CHANGE PASSWORD (For authenticated or current-password-verified admins)
 authRouter.post('/change-password', async (req, res) => {
   try {
     const { identifier, currentPassword, newPassword } = req.body || {};
@@ -230,7 +215,17 @@ authRouter.post('/change-password', async (req, res) => {
 
     let authenticatedUser = null;
     if (token) {
-      authenticatedUser = verifyJWT(token);
+      const verified = verifyJWT(token);
+      if (verified && verified.role === 'admin') {
+        authenticatedUser = verified;
+      }
+    }
+
+    if (!authenticatedUser && !currentPassword) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication or current password is required to change your password.',
+      });
     }
 
     if (!newPassword || newPassword.length < 6) {
@@ -243,11 +238,13 @@ authRouter.post('/change-password', async (req, res) => {
     const allUsers = await UserModel.find();
     let targetUser = null;
 
-    if (authenticatedUser?.username) {
+    if (authenticatedUser?.username || authenticatedUser?.email) {
+      const authUsername = String(authenticatedUser.username || '').toLowerCase();
+      const authEmail = String(authenticatedUser.email || '').toLowerCase();
       targetUser = allUsers.find(
         (u) =>
-          (u.username && u.username.toLowerCase() === authenticatedUser.username.toLowerCase()) ||
-          (u.email && u.email.toLowerCase() === authenticatedUser.email.toLowerCase())
+          (u.username && authUsername && u.username.toLowerCase() === authUsername) ||
+          (u.email && authEmail && u.email.toLowerCase() === authEmail)
       );
     }
 
@@ -260,16 +257,31 @@ authRouter.post('/change-password', async (req, res) => {
       );
     }
 
-    // Default pre-seeded admin support
-    if (!targetUser && (identifier === 'admin' || authenticatedUser?.username === 'admin')) {
-      const defaultSalt = generateSalt();
-      targetUser = await UserModel.create({
-        username: 'admin',
-        email: 'sachinkumar.gheura@gmail.com',
-        name: 'Sachin Kumar (Admin)',
+    // If an authenticated admin exists via env login but has no DB record yet, create it with the new password
+    if (!targetUser && authenticatedUser?.role === 'admin') {
+      const newSalt = generateSalt();
+      const newHash = hashPassword(newPassword, newSalt);
+      const created = await UserModel.create({
+        username: authenticatedUser.username || 'admin',
+        email: authenticatedUser.email || DEFAULT_ADMIN_EMAIL,
+        name: authenticatedUser.name || 'Sachin Kumar (Admin)',
         role: 'admin',
-        passwordSalt: defaultSalt,
-        passwordHash: hashPassword(currentPassword || 'admin123', defaultSalt),
+        passwordSalt: newSalt,
+        passwordHash: newHash,
+        updatedAt: new Date().toISOString(),
+      });
+      const safeUser = {
+        id: created?.id || created?._id || 'admin_default',
+        username: created?.username || 'admin',
+        email: created?.email || DEFAULT_ADMIN_EMAIL,
+        name: created?.name || 'Sachin Kumar (Admin)',
+        role: 'admin',
+      };
+      return res.json({
+        success: true,
+        message: `Password updated successfully for @${safeUser.username}!`,
+        token: createJWT(safeUser),
+        user: safeUser,
       });
     }
 
@@ -280,12 +292,14 @@ authRouter.post('/change-password', async (req, res) => {
       });
     }
 
-    // Verify current password if user has one stored
-    if (currentPassword && !verifyPassword(currentPassword, targetUser)) {
-      return res.status(401).json({
-        success: false,
-        error: 'Current password is incorrect.',
-      });
+    // Always verify currentPassword when provided or when caller is not JWT-authenticated
+    if (!authenticatedUser || currentPassword) {
+      if (!currentPassword || !verifyPassword(currentPassword, targetUser)) {
+        return res.status(401).json({
+          success: false,
+          error: 'Current password is incorrect.',
+        });
+      }
     }
 
     // Hash and store new password with fresh salt
@@ -323,7 +337,7 @@ authRouter.post('/change-password', async (req, res) => {
   }
 });
 
-// 7. FORGOT / RESET PASSWORD (Recovery via Username + Registered Email or Passcode)
+// 7. FORGOT / RESET PASSWORD (Requires server-side ADMIN_RECOVERY_KEY or ADMIN_PASSCODE env var)
 authRouter.post('/reset-password', async (req, res) => {
   try {
     const { identifier, email, recoveryKey, newPassword } = req.body || {};
@@ -345,55 +359,54 @@ authRouter.post('/reset-password', async (req, res) => {
       });
     }
 
+    const envRecoveryKey = (process.env.ADMIN_RECOVERY_KEY || process.env.ADMIN_PASSCODE || '').trim();
+    if (!envRecoveryKey) {
+      return res.status(403).json({
+        success: false,
+        error: 'Password recovery is disabled until ADMIN_RECOVERY_KEY is configured in server environment variables.',
+      });
+    }
+
+    if (typeof recoveryKey !== 'string' || !safeEqual(recoveryKey, envRecoveryKey)) {
+      return res.status(401).json({
+        success: false,
+        error: 'Invalid recovery key. Please provide the server-configured ADMIN_RECOVERY_KEY.',
+      });
+    }
+
     const allUsers = await UserModel.find();
 
     // Match user by username or email
     let user = allUsers.find(
       (u) =>
-        (u.username && u.username.toLowerCase() === cleanUsername) ||
-        (u.email && u.email.toLowerCase() === cleanEmail)
+        (u.username && cleanUsername && u.username.toLowerCase() === cleanUsername) ||
+        (u.email && cleanEmail && u.email.toLowerCase() === cleanEmail)
     );
 
-    // If resetting default admin
-    if (!user && (cleanUsername === 'admin' || cleanEmail.includes('sachin'))) {
-      user = allUsers.find((u) => u.username === 'admin') || {
-        id: 'admin_default',
-        _id: 'admin_default',
-        username: 'admin',
-        email: 'sachinkumar.gheura@gmail.com',
-        name: 'Sachin Kumar (Admin)',
-      };
-    }
+    const newSalt = generateSalt();
+    const newHash = hashPassword(newPassword, newSalt);
 
     if (!user) {
+      if (cleanUsername === 'admin' || cleanEmail === DEFAULT_ADMIN_EMAIL) {
+        const created = await UserModel.create({
+          username: 'admin',
+          email: DEFAULT_ADMIN_EMAIL,
+          name: 'Sachin Kumar (Admin)',
+          role: 'admin',
+          passwordSalt: newSalt,
+          passwordHash: newHash,
+          updatedAt: new Date().toISOString(),
+        });
+        return res.json({
+          success: true,
+          message: `Password for @${created?.username || 'admin'} has been reset successfully! You can now log in with your new password.`,
+        });
+      }
       return res.status(404).json({
         success: false,
         error: 'No account found matching this username or email.',
       });
     }
-
-    // Verify ownership: Match email address OR valid master recovery passcode
-    const isEmailVerified =
-      cleanEmail &&
-      user.email &&
-      user.email.toLowerCase() === cleanEmail;
-
-    const isPasscodeVerified =
-      recoveryKey === 'admin123' ||
-      recoveryKey === 'sachin2026' ||
-      recoveryKey === 'master';
-
-    if (!isEmailVerified && !isPasscodeVerified) {
-      return res.status(401).json({
-        success: false,
-        error:
-          'Verification failed. Please provide your exact registered email or recovery passcode to reset.',
-      });
-    }
-
-    // Generate new salt and hash new password
-    const newSalt = generateSalt();
-    const newHash = hashPassword(newPassword, newSalt);
 
     await UserModel.findByIdAndUpdate(user.id || user._id, {
       passwordSalt: newSalt,
@@ -413,4 +426,3 @@ authRouter.post('/reset-password', async (req, res) => {
     });
   }
 });
-

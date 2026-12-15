@@ -25,10 +25,72 @@ export const app = express();
 // Trust reverse proxy if running behind Render, Railway, Vercel, or Nginx
 app.set('trust proxy', 1);
 
-// Middlewares - Support large uploads for images, PDFs, and certificates
+// Middlewares - Support large uploads locally; enforce Vercel ~4.5 MB JSON guard on serverless
+const IS_VERCEL = Boolean(process.env.VERCEL);
+const VERCEL_JSON_LIMIT_BYTES = 4 * 1024 * 1024; // ~4 MB ceiling below Vercel's 4.5 MB hard limit
+const VERCEL_SINGLE_BASE64_LIMIT_BYTES = 3 * 1024 * 1024; // 3 MB single base64 data URL ceiling
+const VERCEL_TOTAL_BASE64_LIMIT_BYTES = 3.5 * 1024 * 1024; // 3.5 MB combined base64 ceiling
+
+function measureBase64Payload(value, state = { maxField: 0, total: 0 }, depth = 0) {
+  if (!value || depth > 6) return state;
+  if (typeof value === 'string') {
+    if (value.startsWith('data:') && value.includes(';base64,')) {
+      const len = value.length;
+      if (len > state.maxField) state.maxField = len;
+      state.total += len;
+    }
+    return state;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) measureBase64Payload(item, state, depth + 1);
+  } else if (typeof value === 'object') {
+    for (const v of Object.values(value)) measureBase64Payload(v, state, depth + 1);
+  }
+  return state;
+}
+
 app.use(cors());
-app.use(express.json({ limit: '25mb' }));
-app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+
+// Pre-parser guard on Vercel for oversized JSON payloads (multipart/form-data is untouched for multer -> Cloudinary)
+if (IS_VERCEL) {
+  app.use((req, res, next) => {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      const contentLength = Number(req.headers['content-length'] || 0);
+      if (Number.isFinite(contentLength) && contentLength > VERCEL_JSON_LIMIT_BYTES) {
+        return res.status(413).json({
+          success: false,
+          code: 'BASE64_PAYLOAD_TOO_LARGE',
+          error:
+            'JSON payload exceeds Vercel serverless body limit (~4.5 MB). Please upload large images or PDFs as a multipart/form-data file instead of base64 JSON.',
+        });
+      }
+    }
+    return next();
+  });
+}
+
+app.use(express.json({ limit: IS_VERCEL ? '4mb' : '25mb' }));
+app.use(express.urlencoded({ extended: true, limit: IS_VERCEL ? '4mb' : '25mb' }));
+
+// Post-parser guard on Vercel for large base64 data URLs inside JSON requests
+if (IS_VERCEL) {
+  app.use((req, res, next) => {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType.includes('application/json') && req.body && typeof req.body === 'object') {
+      const { maxField, total } = measureBase64Payload(req.body);
+      if (maxField > VERCEL_SINGLE_BASE64_LIMIT_BYTES || total > VERCEL_TOTAL_BASE64_LIMIT_BYTES) {
+        return res.status(413).json({
+          success: false,
+          code: 'BASE64_PAYLOAD_TOO_LARGE',
+          error:
+            'Base64 file payload is too large for Vercel serverless functions (~4.5 MB limit). Please upload this file as a multipart/form-data file upload instead of base64 JSON.',
+        });
+      }
+    }
+    return next();
+  });
+}
 
 // Support direct file downloads (?download=1) and alias fallback for certificates
 app.use('/certificates', (req, res, next) => {
@@ -36,8 +98,12 @@ app.use('/certificates', (req, res, next) => {
   if (decodedPath === 'cert_1794402839759_c8srr.pdf') {
     const primaryPath = path.join(certificatesDir, 'cert_1794402839759_c8srr.pdf');
     const fallbackPath = path.join(certificatesDir, 'tcs-ai-hackathon.pdf');
-    if (!fs.existsSync(primaryPath) && fs.existsSync(fallbackPath)) {
-      req.url = '/tcs-ai-hackathon.pdf';
+    try {
+      if (!fs.existsSync(primaryPath) && fs.existsSync(fallbackPath)) {
+        req.url = '/tcs-ai-hackathon.pdf';
+      }
+    } catch {
+      // Read-only or unavailable filesystem on serverless
     }
   }
   if (req.query && (req.query.download === '1' || req.query.download === 'true')) {
@@ -61,6 +127,38 @@ app.use(
 
 // 1. Apply Global Rate Limiter to all /api routes to prevent abuse & protect MongoDB
 app.use('/api', globalApiLimiter);
+
+// 1B. CDN & Browser Cache-Control policy for GET/HEAD /api requests
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return next();
+  }
+
+  const q = req.query || {};
+  const hasBypassQuery = ['sync', 'fresh', 'refresh', 'revalidate'].some((key) => {
+    if (!Object.prototype.hasOwnProperty.call(q, key)) return false;
+    const val = String(q[key] ?? '').trim().toLowerCase();
+    return val !== '0' && val !== 'false';
+  });
+
+  if (hasBypassQuery || req.headers.authorization) {
+    res.setHeader('Cache-Control', 'private, no-store');
+    return next();
+  }
+
+  const routePath = (req.path || '/').toLowerCase();
+  if (routePath === '/github' || routePath.startsWith('/github/')) {
+    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=3600');
+  } else if (
+    /^\/(projects|certifications|education|experience|skills|profile|seo)(\/|$)/.test(routePath)
+  ) {
+    res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+  } else {
+    res.setHeader('Cache-Control', 'private, no-store');
+  }
+
+  return next();
+});
 
 // 2. Specific Route Rate Limiters for heightened protection
 app.use('/api/contact', contactRateLimiter, contactRouter);
@@ -113,6 +211,28 @@ app.use('/api', (req, res) => {
     success: false,
     error: `API route not found: ${req.method} ${req.originalUrl}`,
   });
+});
+
+// Express error handler: return clean JSON for oversized payloads (413) or malformed JSON
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  if (err.type === 'entity.too.large' || err.status === 413 || err.statusCode === 413) {
+    return res.status(413).json({
+      success: false,
+      code: 'PAYLOAD_TOO_LARGE',
+      error: IS_VERCEL
+        ? 'Request payload exceeds Vercel serverless body limit (~4.5 MB). Please upload large files as multipart/form-data instead of base64 JSON.'
+        : 'Request payload is too large. Please upload large files as multipart/form-data instead of base64 JSON.',
+    });
+  }
+  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    return res.status(400).json({
+      success: false,
+      code: 'INVALID_JSON',
+      error: 'Invalid JSON request body.',
+    });
+  }
+  return next(err);
 });
 
 

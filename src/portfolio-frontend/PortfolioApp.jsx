@@ -57,14 +57,31 @@ export const PortfolioApp = () => {
     setSelectedCertificate(null);
   }, []);
 
-  // Track page view to Node.js backend REST API
+  // Track page view at most once per browser session via sendBeacon
   useEffect(() => {
     try {
-      fetch(buildApiUrl('/api/analytics/track'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ event: 'pageview', section: 'portfolio' }),
-      }).catch(() => {});
+      const TRACK_KEY = 'portfolio_analytics_tracked';
+      if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(TRACK_KEY) === '1') {
+        return;
+      }
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(TRACK_KEY, '1');
+      }
+      const url = buildApiUrl('/api/analytics/track');
+      const payload = JSON.stringify({ event: 'pageview', section: 'portfolio' });
+      const sentViaBeacon =
+        typeof navigator !== 'undefined' &&
+        typeof navigator.sendBeacon === 'function' &&
+        navigator.sendBeacon(url, new Blob([payload], { type: 'application/json' }));
+
+      if (!sentViaBeacon) {
+        fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+        }).catch(() => {});
+      }
     } catch {
       // ignore
     }
