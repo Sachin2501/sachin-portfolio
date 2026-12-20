@@ -2925,6 +2925,7 @@
   width: 100%;
   max-width: 480px;
   max-height: 90vh;
+  max-height: 90dvh;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   background: #0f172a;
@@ -6828,4 +6829,184 @@
     padding: 0.2rem 0.48rem;
   }
 }
+
+/* ==========================================================================
+   Reusable PasswordInput (Show / Hide Eye Toggle) — All Devices & Themes
+   ========================================================================== */
+.password-input-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.auth-input-wrapper {
+  min-width: 0;
+}
+
+.auth-input-wrapper .auth-input-icon {
+  z-index: 2;
+}
+
+.password-input-field,
+.auth-input-wrapper input.password-input-field {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding-right: 3.1rem;
+  box-sizing: border-box;
+}
+
+/* Hide browser-native reveal/clear & Safari credential autofill icons (PasswordInput only) */
+.password-input-field::-ms-reveal,
+.password-input-field::-ms-clear {
+  display: none;
+}
+
+.password-input-field::-webkit-credentials-auto-fill-button,
+.password-input-field::-webkit-contacts-auto-fill-button {
+  visibility: hidden;
+  pointer-events: none;
+  position: absolute;
+  right: 0;
+}
+
+.password-input-toggle-btn {
+  position: absolute;
+  right: 0.25rem;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0.4rem;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 0.15s ease, background-color 0.15s ease;
+  z-index: 3;
+}
+
+.password-input-toggle-btn svg {
+  color: currentColor;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .password-input-toggle-btn:hover:not(:disabled) {
+    color: #f8fafc;
+    background: rgba(148, 163, 184, 0.16);
+  }
+}
+
+.password-input-toggle-btn:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 1px;
+  color: #f8fafc;
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.password-input-toggle-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Light theme (.admin-theme-light) for light-surface password inputs */
+.admin-portal-page.admin-theme-light .password-input-toggle-btn {
+  color: #475569;
+}
+
+@media (hover: hover) {
+  .admin-portal-page.admin-theme-light .password-input-toggle-btn:hover:not(:disabled) {
+    color: #0f172a;
+    background: rgba(15, 23, 42, 0.08);
+  }
+}
+
+.admin-portal-page.admin-theme-light .password-input-toggle-btn:focus-visible {
+  outline: 2px solid #0284c7;
+  outline-offset: 1px;
+  color: #0f172a;
+  background: rgba(2, 132, 199, 0.12);
+}
+
+/* Auth modal card remains dark (#0f172a / #090e1a input) in both themes, keeping >= 6.9:1 contrast */
+.admin-portal-page.admin-theme-light .admin-auth-modal-card .password-input-toggle-btn,
+.admin-portal-page.admin-theme-dark .admin-auth-modal-card .password-input-toggle-btn {
+  color: #94a3b8;
+}
+
+@media (hover: hover) {
+  .admin-portal-page.admin-theme-light .admin-auth-modal-card .password-input-toggle-btn:hover:not(:disabled),
+  .admin-portal-page.admin-theme-dark .admin-auth-modal-card .password-input-toggle-btn:hover:not(:disabled) {
+    color: #f8fafc;
+    background: rgba(148, 163, 184, 0.16);
+  }
+}
+
+.admin-portal-page.admin-theme-light .admin-auth-modal-card .password-input-toggle-btn:focus-visible,
+.admin-portal-page.admin-theme-dark .admin-auth-modal-card .password-input-toggle-btn:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 1px;
+  color: #f8fafc;
+  background: rgba(56, 189, 248, 0.16);
+}
+
+/* Touch devices & narrow mobile viewports: 44x44px target & 16px min font-size (prevents iOS auto-zoom) */
+@media (pointer: coarse), (max-width: 768px) {
+  .password-input-toggle-btn {
+    min-width: 44px;
+    min-height: 44px;
+    right: 0.125rem;
+  }
+
+  .password-input-field,
+  .auth-input-wrapper input.password-input-field {
+    font-size: 16px;
+    padding-right: 3.4rem;
+  }
+}
+
+/* Respect reduced motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  .password-input-toggle-btn,
+  .password-input-field {
+    transition: none;
+  }
+}
+
+/* Windows High Contrast / forced-colors support */
+@media (forced-colors: active) {
+  .password-input-toggle-btn {
+    color: ButtonText;
+    forced-color-adjust: auto;
+  }
+
+  .password-input-toggle-btn:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
+
+/* Screen-reader-only polite status announcer for toggle state changes */
+.password-input-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 

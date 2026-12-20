@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { usePortfolioBackend } from '../../context/PortfolioBackendContext.jsx';
 import { buildApiUrl } from '../../config/api.js';
+import { PasswordInput } from './PasswordInput.jsx';
 
 export const AdminAuthModal = ({
   isOpen,
@@ -399,9 +400,8 @@ export const AdminAuthModal = ({
               </div>
               <div className="auth-input-wrapper">
                 <KeyRound size={16} className="auth-input-icon" />
-                <input
+                <PasswordInput
                   id="login-password"
-                  type="password"
                   placeholder="Enter your admin password"
                   value={loginForm.password}
                   onChange={(e) =>
@@ -493,9 +493,8 @@ export const AdminAuthModal = ({
                 <label htmlFor="reg-password">Password</label>
                 <div className="auth-input-wrapper">
                   <KeyRound size={16} className="auth-input-icon" />
-                  <input
+                  <PasswordInput
                     id="reg-password"
-                    type="password"
                     placeholder="Min 6 characters"
                     value={registerForm.password}
                     onChange={(e) =>
@@ -511,9 +510,8 @@ export const AdminAuthModal = ({
                 <label htmlFor="reg-confirm">Confirm Password</label>
                 <div className="auth-input-wrapper">
                   <Lock size={16} className="auth-input-icon" />
-                  <input
+                  <PasswordInput
                     id="reg-confirm"
-                    type="password"
                     placeholder="Re-enter password"
                     value={registerForm.confirmPassword}
                     onChange={(e) =>
@@ -571,14 +569,14 @@ export const AdminAuthModal = ({
               <label htmlFor="chg-current">Current Password</label>
               <div className="auth-input-wrapper">
                 <Lock size={16} className="auth-input-icon" />
-                <input
+                <PasswordInput
                   id="chg-current"
-                  type="password"
                   placeholder="Enter your current password"
                   value={changeForm.currentPassword}
                   onChange={(e) =>
                     setChangeForm({ ...changeForm, currentPassword: e.target.value })
                   }
+                  autoComplete="current-password"
                   required
                 />
               </div>
@@ -589,14 +587,14 @@ export const AdminAuthModal = ({
                 <label htmlFor="chg-new">New Password</label>
                 <div className="auth-input-wrapper">
                   <KeyRound size={16} className="auth-input-icon" />
-                  <input
+                  <PasswordInput
                     id="chg-new"
-                    type="password"
                     placeholder="Min 6 characters"
                     value={changeForm.newPassword}
                     onChange={(e) =>
                       setChangeForm({ ...changeForm, newPassword: e.target.value })
                     }
+                    autoComplete="new-password"
                     required
                   />
                 </div>
@@ -606,9 +604,8 @@ export const AdminAuthModal = ({
                 <label htmlFor="chg-confirm">Confirm New Password</label>
                 <div className="auth-input-wrapper">
                   <KeyRound size={16} className="auth-input-icon" />
-                  <input
+                  <PasswordInput
                     id="chg-confirm"
-                    type="password"
                     placeholder="Re-enter new password"
                     value={changeForm.confirmNewPassword}
                     onChange={(e) =>
@@ -617,6 +614,7 @@ export const AdminAuthModal = ({
                         confirmNewPassword: e.target.value,
                       })
                     }
+                    autoComplete="new-password"
                     required
                   />
                 </div>
@@ -689,14 +687,14 @@ export const AdminAuthModal = ({
               <label htmlFor="rst-recovery-key">Server Recovery Key</label>
               <div className="auth-input-wrapper">
                 <KeyRound size={16} className="auth-input-icon" />
-                <input
+                <PasswordInput
                   id="rst-recovery-key"
-                  type="password"
                   placeholder="Enter ADMIN_RECOVERY_KEY"
                   value={forgotForm.recoveryKey}
                   onChange={(e) =>
                     setForgotForm({ ...forgotForm, recoveryKey: e.target.value })
                   }
+                  autoComplete="off"
                   required
                 />
               </div>
@@ -707,14 +705,14 @@ export const AdminAuthModal = ({
                 <label htmlFor="rst-new">New Password</label>
                 <div className="auth-input-wrapper">
                   <KeyRound size={16} className="auth-input-icon" />
-                  <input
+                  <PasswordInput
                     id="rst-new"
-                    type="password"
                     placeholder="Min 6 characters"
                     value={forgotForm.newPassword}
                     onChange={(e) =>
                       setForgotForm({ ...forgotForm, newPassword: e.target.value })
                     }
+                    autoComplete="new-password"
                     required
                   />
                 </div>
@@ -724,9 +722,8 @@ export const AdminAuthModal = ({
                 <label htmlFor="rst-confirm">Confirm Password</label>
                 <div className="auth-input-wrapper">
                   <Lock size={16} className="auth-input-icon" />
-                  <input
+                  <PasswordInput
                     id="rst-confirm"
-                    type="password"
                     placeholder="Re-enter password"
                     value={forgotForm.confirmNewPassword}
                     onChange={(e) =>
@@ -735,6 +732,7 @@ export const AdminAuthModal = ({
                         confirmNewPassword: e.target.value,
                       })
                     }
+                    autoComplete="new-password"
                     required
                   />
                 </div>
