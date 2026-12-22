@@ -1,4 +1,3 @@
-import { app } from './backend/app.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
@@ -6,10 +5,42 @@ import fs from 'fs';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Minimal zero-dependency .env loader for local development (never overrides existing env vars)
+function loadLocalEnvFile() {
+  try {
+    const envPath = path.resolve(__dirname, '.env');
+    if (!fs.existsSync(envPath)) return;
+    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eqIdx = line.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = line.slice(0, eqIdx).trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+      if (Object.prototype.hasOwnProperty.call(process.env, key)) continue;
+      let val = line.slice(eqIdx + 1).trim();
+      if (
+        val.length >= 2 &&
+        ((val.startsWith('"') && val.endsWith('"')) ||
+          (val.startsWith("'") && val.endsWith("'")))
+      ) {
+        val = val.slice(1, -1);
+      }
+      process.env[key] = val;
+    }
+  } catch {
+    // Ignore missing/unreadable .env on read-only or serverless environments
+  }
+}
+
+loadLocalEnvFile();
+
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
 async function startServer() {
+  const { app } = await import('./backend/app.js');
   if (!isProduction) {
     // Development mode: Mount Vite middleware
     const { createServer: createViteServer } = await import('vite');

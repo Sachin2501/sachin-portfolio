@@ -45,61 +45,253 @@ contactRouter.get('/messages', authenticateAdmin, async (req, res) => {
   }
 });
 
-const FORMSPREE_ENDPOINT = process.env.FORMSPREE_ENDPOINT || 'https://formspree.io/f/xrbykkkb';
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const FORMSPREE_ID_REGEX = /^[a-zA-Z0-9]{6,24}$/;
+const ALLOWED_FORMSPREE_HOSTS = new Set(['formspree.io', 'www.formspree.io']);
+const FORMSPREE_TIMEOUT_MS = 10000;
 
-async function forwardInquiryToEmail({ name, email, subject, message, inquiryType }) {
+function stripWrappingQuotes(value) {
+  const trimmed = String(value ?? '').trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function getFormspreeConfig() {
+  const raw = stripWrappingQuotes(process.env.FORMSPREE_ENDPOINT || '');
+  if (!raw) {
+    return {
+      configured: false,
+      valid: false,
+      url: null,
+      host: null,
+      maskedEndpoint: null,
+      error: 'FORMSPREE_ENDPOINT is not configured on the server.',
+    };
+  }
+
+  // Allow pasting either the raw Formspree form ID or the full https://formspree.io/f/<id> URL
+  const candidate = FORMSPREE_ID_REGEX.test(raw) ? `https://formspree.io/f/${raw}` : raw;
+
+  let parsed;
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-    const response = await fetch(FORMSPREE_ENDPOINT, {
+    parsed = new URL(candidate);
+  } catch {
+    return {
+      configured: true,
+      valid: false,
+      url: null,
+      host: null,
+      maskedEndpoint: null,
+      error: 'FORMSPREE_ENDPOINT is not a valid URL. Expected https://formspree.io/f/<form_id>.',
+    };
+  }
+
+  if (parsed.protocol !== 'https:' || !ALLOWED_FORMSPREE_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return {
+      configured: true,
+      valid: false,
+      url: null,
+      host: parsed.hostname || null,
+      maskedEndpoint: null,
+      error: 'FORMSPREE_ENDPOINT must use https://formspree.io/f/<form_id>.',
+    };
+  }
+
+  if (!/^\/f\/[a-zA-Z0-9_-]+\/?$/.test(parsed.pathname)) {
+    return {
+      configured: true,
+      valid: false,
+      url: null,
+      host: parsed.hostname,
+      maskedEndpoint: null,
+      error: 'FORMSPREE_ENDPOINT path must look like /f/<form_id> (do not use your email address).',
+    };
+  }
+
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+  const formId = normalizedPath.slice(3);
+  const maskedId = formId.length > 3 ? `${'•'.repeat(Math.max(4, formId.length - 3))}${formId.slice(-3)}` : '•••';
+
+  return {
+    configured: true,
+    valid: true,
+    url: `https://formspree.io${normalizedPath}`,
+    host: 'formspree.io',
+    maskedEndpoint: `https://formspree.io/f/${maskedId}`,
+    error: null,
+  };
+}
+
+function getSafeOriginFromRequest(req) {
+  const candidates = [req?.headers?.origin, req?.headers?.referer];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore malformed origin/referer header
+    }
+  }
+  return null;
+}
+
+// GET /api/contact/email-status — Admin-only safe diagnostic check for FORMSPREE_ENDPOINT
+contactRouter.get('/email-status', authenticateAdmin, (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  const config = getFormspreeConfig();
+  return res.json({
+    success: true,
+    configured: config.configured,
+    valid: config.valid,
+    host: config.host,
+    maskedEndpoint: config.maskedEndpoint,
+    error: config.error,
+  });
+});
+
+async function forwardInquiryToEmail({ name, email, subject, message, inquiryType, origin }) {
+  const config = getFormspreeConfig();
+  if (!config.valid || !config.url) {
+    console.warn(`[Email Service] Skipping Formspree forward: ${config.error}`);
+    return {
+      sent: false,
+      error: config.error,
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FORMSPREE_TIMEOUT_MS);
+
+  try {
+    const typeLabel = String(inquiryType || 'general').toUpperCase();
+    const formattedSubject = `[${typeLabel}] ${subject} - from ${name}`;
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'User-Agent': 'PortfolioContactForwarder/1.0',
+    };
+    if (origin) {
+      headers.Origin = origin;
+      headers.Referer = `${origin}/`;
+    }
+
+    const response = await fetch(config.url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
+      headers,
       body: JSON.stringify({
         name,
         email,
-        subject: `[${String(inquiryType || 'general').toUpperCase()}] ${subject} - from ${name}`,
+        subject: formattedSubject,
         inquiryType: inquiryType || 'general',
         message,
         _replyto: email,
-        _subject: `[${String(inquiryType || 'general').toUpperCase()}] ${subject} - from ${name}`,
+        _subject: formattedSubject,
       }),
       signal: controller.signal,
     });
-    clearTimeout(timer);
-    if (response.ok) {
-      console.log(`[Email Service] Inquiry forwarded to email via Formspree for: ${email}`);
-      return true;
+
+    const rawText = await response.text().catch(() => '');
+    let parsedJson = null;
+    if (rawText) {
+      try {
+        parsedJson = JSON.parse(rawText);
+      } catch {
+        parsedJson = null;
+      }
     }
-    const errText = await response.text().catch(() => '');
-    console.warn(`[Email Service] Formspree responded with ${response.status}: ${errText}`);
-    return false;
+
+    if (response.ok && parsedJson?.ok !== false) {
+      console.log(`[Email Service] Inquiry forwarded via Formspree (${config.maskedEndpoint}) for: ${email}`);
+      return {
+        sent: true,
+        status: response.status,
+        error: null,
+      };
+    }
+
+    const detail =
+      (Array.isArray(parsedJson?.errors) && parsedJson.errors.length > 0
+        ? parsedJson.errors
+            .map((e) => e?.message || e?.code)
+            .filter(Boolean)
+            .join('; ')
+        : null) ||
+      parsedJson?.error ||
+      `Formspree rejected the request (HTTP ${response.status}).`;
+
+    console.warn(
+      `[Email Service] Formspree failed (${response.status}) at ${config.maskedEndpoint}: ${detail}`
+    );
+    return {
+      sent: false,
+      status: response.status,
+      error: detail,
+    };
   } catch (err) {
-    console.warn(`[Email Service] Failed to forward inquiry to Formspree:`, err.message);
-    return false;
+    const reason =
+      err?.name === 'AbortError'
+        ? 'Formspree request timed out.'
+        : err?.message || 'Network error contacting Formspree.';
+    console.warn(`[Email Service] Failed to forward inquiry to Formspree (${config.maskedEndpoint}):`, reason);
+    return {
+      sent: false,
+      error: reason,
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-// POST new inquiry into MongoDB + Forward to Email
+// POST new inquiry into MongoDB + Forward to Email (awaited so Vercel serverless never kills the fetch)
 contactRouter.post('/', async (req, res) => {
   const { name, email, subject, message, inquiryType, emailAlreadySent, skipEmail } = req.body || {};
 
-  if (!name || !String(name).trim() || !email || !String(email).trim() || !message || !String(message).trim()) {
+  if (
+    typeof name !== 'string' ||
+    !name.trim() ||
+    typeof email !== 'string' ||
+    !email.trim() ||
+    typeof message !== 'string' ||
+    !message.trim()
+  ) {
     return res.status(400).json({
       success: false,
       error: 'Name, email, and message are required fields.',
     });
   }
 
-  try {
-    const cleanName = String(name).trim();
-    const cleanEmail = String(email).trim();
-    const cleanSubject = subject && String(subject).trim() ? String(subject).trim() : 'Portfolio Contact Inquiry';
-    const cleanMessage = String(message).trim();
-    const cleanType = inquiryType ? String(inquiryType).trim() : 'General';
+  const cleanName = name.trim().slice(0, 120);
+  const cleanEmail = email.trim().slice(0, 254);
+  const cleanSubject =
+    typeof subject === 'string' && subject.trim()
+      ? subject.trim().slice(0, 200)
+      : 'Portfolio Contact Inquiry';
+  const cleanMessage = message.trim().slice(0, 10000);
+  const cleanType =
+    typeof inquiryType === 'string' && inquiryType.trim()
+      ? inquiryType.trim().slice(0, 40)
+      : 'General';
 
+  if (!EMAIL_REGEX.test(cleanEmail)) {
+    return res.status(400).json({
+      success: false,
+      error: 'Please provide a valid email address.',
+    });
+  }
+
+  const requestOrigin = getSafeOriginFromRequest(req);
+  const shouldForward = !Boolean(emailAlreadySent) && !Boolean(skipEmail);
+
+  try {
     // Deduplicate repeated automated submissions with identical email + subject + message
     const existingMessages = await MessageModel.find({});
     const duplicate = Array.isArray(existingMessages)
@@ -112,11 +304,40 @@ contactRouter.post('/', async (req, res) => {
       : null;
 
     if (duplicate) {
+      let emailSent = Boolean(duplicate.emailSent);
+      let emailError = duplicate.emailError || null;
+
+      // If the prior identical submission never succeeded in sending email, retry forwarding now
+      if (!emailSent && shouldForward) {
+        const retryResult = await forwardInquiryToEmail({
+          name: cleanName,
+          email: cleanEmail,
+          subject: cleanSubject,
+          message: cleanMessage,
+          inquiryType: cleanType,
+          origin: requestOrigin,
+        });
+        emailSent = retryResult.sent;
+        emailError = retryResult.sent ? null : retryResult.error;
+        const dupId = duplicate._id || duplicate.id;
+        if (dupId) {
+          await MessageModel.findByIdAndUpdate(dupId, {
+            emailSent,
+            emailError,
+          }).catch(() => null);
+        }
+        duplicate.emailSent = emailSent;
+        duplicate.emailError = emailError;
+      }
+
       return res.status(200).json({
         success: true,
         deduplicated: true,
-        emailSent: true,
-        message: 'Message already received and saved.',
+        emailSent,
+        emailError,
+        message: emailSent
+          ? 'Message already received and forwarded to email.'
+          : 'Message already saved, though email forwarding could not be completed.',
         entry: duplicate,
         data: duplicate,
       });
@@ -134,6 +355,7 @@ contactRouter.post('/', async (req, res) => {
       message: cleanMessage,
       inquiryType: cleanType,
       emailSent: Boolean(emailAlreadySent),
+      emailError: null,
       timestamp: nowIso,
       createdAt: nowIso,
       status: 'unread',
@@ -149,28 +371,41 @@ contactRouter.post('/', async (req, res) => {
       after: newDoc,
     });
 
-    // Forward to Formspree in the background so saving to MongoDB is instantaneous
-    if (!emailAlreadySent && !skipEmail) {
-      forwardInquiryToEmail({
+    // Await Formspree forwarding before sending the response so Vercel serverless functions
+    // do not freeze/terminate the outbound request before delivery completes.
+    let emailSent = Boolean(emailAlreadySent);
+    let emailError = null;
+    if (shouldForward) {
+      const emailResult = await forwardInquiryToEmail({
         name: cleanName,
         email: cleanEmail,
         subject: cleanSubject,
         message: cleanMessage,
         inquiryType: cleanType,
-      })
-        .then((sent) => {
-          if (sent) {
-            MessageModel.findByIdAndUpdate(msgId, { emailSent: true }).catch(() => null);
-          }
-        })
-        .catch(() => null);
+        origin: requestOrigin,
+      });
+      emailSent = emailResult.sent;
+      emailError = emailResult.sent ? null : emailResult.error;
+      await MessageModel.findByIdAndUpdate(msgId, {
+        emailSent,
+        emailError,
+      }).catch(() => null);
+      if (newDoc && typeof newDoc === 'object') {
+        newDoc.emailSent = emailSent;
+        newDoc.emailError = emailError;
+      }
     }
 
-    console.log(`[MongoDB] New inquiry saved to 'messages' collection: ${cleanEmail} (${cleanName})`);
+    console.log(
+      `[MongoDB] New inquiry saved to 'messages' collection: ${cleanEmail} (${cleanName}) | emailSent=${emailSent}`
+    );
     return res.status(201).json({
       success: true,
-      emailSent: true,
-      message: 'Message delivered to email and saved to MongoDB.',
+      emailSent,
+      emailError,
+      message: emailSent
+        ? 'Message delivered to email and saved to MongoDB.'
+        : 'Message saved to MongoDB, but email forwarding failed.',
       entry: newDoc,
       data: newDoc,
     });

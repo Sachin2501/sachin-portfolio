@@ -2652,7 +2652,20 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
     refreshPortfolioData(false);
     fetchAuditLogs();
     fetchAuditStats();
-    return savedEntry;
+    return savedEntry
+      ? {
+          ...savedEntry,
+          emailSent: Boolean(json.emailSent),
+          emailError: json.emailError || null,
+          deduplicated: Boolean(json.deduplicated),
+          deliveryMessage: json.message || null,
+        }
+      : {
+          emailSent: Boolean(json.emailSent),
+          emailError: json.emailError || null,
+          deduplicated: Boolean(json.deduplicated),
+          deliveryMessage: json.message || null,
+        };
   }, [unmarkClientDeleted, refreshPortfolioData, fetchAuditLogs, fetchAuditStats]);
 
   const markContactMessageRead = useCallback(async (id) => {

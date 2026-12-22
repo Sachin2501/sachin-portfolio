@@ -154,13 +154,17 @@ export const Contact = () => {
         message: formData.message.trim(),
       };
 
-      // 1. Save immediately to Express + MongoDB Backend API (which also forwards email in background)
+      // Save to Express + MongoDB Backend API (which awaits server-side FORMSPREE_ENDPOINT forwarding)
       let dbSaved = false;
+      let emailSent = false;
+      let emailError = null;
       let dbError = null;
       try {
         if (submitContactMessage) {
-          await submitContactMessage({ ...payload, emailAlreadySent: false });
+          const result = await submitContactMessage({ ...payload, emailAlreadySent: false });
           dbSaved = true;
+          emailSent = Boolean(result?.emailSent);
+          emailError = result?.emailError || null;
         } else {
           const backendRes = await fetch(buildApiUrl('/api/contact'), {
             method: 'POST',
@@ -174,6 +178,8 @@ export const Contact = () => {
             throw new Error(resJson.error || 'Failed to store message in database.');
           }
           dbSaved = true;
+          emailSent = Boolean(resJson.emailSent);
+          emailError = resJson.emailError || null;
           notifyRealtimeUpdate('messages');
         }
 
@@ -184,41 +190,19 @@ export const Contact = () => {
         dbError = err;
       }
 
-      // 2. Fallback to direct Formspree only if backend was unreachable
-      let clientEmailSent = false;
       if (!dbSaved) {
-        try {
-          const formPayload = new FormData();
-          formPayload.append('name', payload.name);
-          formPayload.append('email', payload.email);
-          formPayload.append('subject', `[${inquiryType.toUpperCase()}] ${effectiveSubject} - from ${payload.name}`);
-          formPayload.append('inquiryType', inquiryType);
-          formPayload.append('message', payload.message);
-          formPayload.append('_replyto', payload.email);
-          formPayload.append('_subject', `[${inquiryType.toUpperCase()}] ${effectiveSubject} - from ${payload.name}`);
-
-          const formspreeRes = await fetch('https://formspree.io/f/xrbykkkb', {
-            method: 'POST',
-            headers: {
-              Accept: 'application/json',
-            },
-            body: formPayload,
-          });
-          clientEmailSent = formspreeRes.ok;
-        } catch {
-          clientEmailSent = false;
-        }
-      }
-
-      if (!dbSaved && !clientEmailSent) {
         throw dbError || new Error('Failed to send message. Please check your connection and try again.');
       }
 
       setFormData((prev) => ({ ...prev, subject: effectiveSubject }));
       setIsSubmitted(true);
       setStatus({
-        type: 'success',
-        message: `Thank you, ${formData.name}! Your message has been saved to the database and emailed to Sachin Kumar (${personalInfo.email}).`,
+        type: emailSent ? 'success' : 'warning',
+        message: emailSent
+          ? `Thank you, ${formData.name}! Your message has been saved to the database and emailed to Sachin Kumar (${personalInfo.email}).`
+          : `Saved to inbox, though email notification could not be sent right now${
+              emailError ? ` (${emailError})` : ''
+            }. You can also email ${personalInfo.email} directly.`,
       });
     } catch (err) {
       setStatus({
@@ -396,6 +380,12 @@ export const Contact = () => {
                 <p className="success-desc">
                   Thank you, <strong>{formData.name}</strong>. Your message regarding <em>"{formData.subject}"</em> has been received. I will review it and get back to you at <strong>{formData.email}</strong> shortly.
                 </p>
+                {status.type === 'warning' && status.message && (
+                  <p className="form-alert-banner error" role="alert">
+                    <i className="fas fa-circle-exclamation"></i>
+                    <span>{status.message}</span>
+                  </p>
+                )}
                 <div className="success-actions">
                   <button
                     type="button"
