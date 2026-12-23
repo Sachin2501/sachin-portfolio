@@ -8,24 +8,15 @@ export const auditLogsRouter = Router();
 function filterActiveAuditLogs(rawLogs = [], req = null) {
   const clientDeletedSet = extractClientDeletedSet(req);
   const auditDeletedSet = db.auditLogs.getDeletedSet();
-  const msgDeletedSet = db.messages.getDeletedSet();
 
   return (Array.isArray(rawLogs) ? rawLogs : []).filter((log) => {
     if (!log) return false;
     if (db.auditLogs.isDocDeleted(log, auditDeletedSet)) return false;
     const logId = String(log.id ?? log._id ?? '');
     const logMongoId = String(log._id ?? log.id ?? '');
-    const targetId = String(log.targetId ?? '');
     if (
       clientDeletedSet.has(logId) ||
       clientDeletedSet.has(logMongoId)
-    ) {
-      return false;
-    }
-    if (
-      String(log.collectionName || '').toLowerCase() === 'messages' &&
-      targetId &&
-      msgDeletedSet.has(targetId)
     ) {
       return false;
     }

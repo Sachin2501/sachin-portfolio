@@ -165,6 +165,28 @@ export async function uploadBufferToCloudinary(file, folder = CLOUDINARY_CERTIFI
 }
 
 /**
+ * Derive a lightweight first-page JPG preview URL (width 600) from a Cloudinary PDF upload.
+ * Returns '' if the PDF was stored as "raw" (non-transformable) or not a Cloudinary URL.
+ */
+export function buildCloudinaryPdfPreviewUrl(uploadedAsset) {
+  if (!uploadedAsset || uploadedAsset.fileType !== 'pdf') return '';
+  if (String(uploadedAsset.resourceType || '').toLowerCase() !== 'image') return '';
+  const rawUrl = String(uploadedAsset.fileUrl || '').trim();
+  if (!rawUrl || !rawUrl.includes('res.cloudinary.com/')) return '';
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.hostname.includes('cloudinary.com')) return '';
+    const match = parsed.pathname.match(/^(.*\/image\/upload\/)(.+)$/i);
+    if (!match) return '';
+    const prefix = match[1];
+    const rest = match[2].replace(/\.pdf$/i, '.jpg');
+    return `${parsed.origin}${prefix}pg_1,f_jpg,q_auto,w_600/${rest}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Parse a legacy Cloudinary URL to derive publicId, resourceType, and fileType
  * when publicId was not explicitly stored in the database.
  */

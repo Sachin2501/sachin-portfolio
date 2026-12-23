@@ -260,6 +260,7 @@ function offloadBase64MediaToDisk(base64Str, fallbackIdPrefix = 'doc', options =
   }
 }
 
+// Legacy base64 disk-offload path — used ONLY for profile photos and legacy records, never Cloudinary certificate/resume links.
 function deduplicateDocMedia(doc) {
   if (!doc || typeof doc !== 'object') return doc;
   const clone = { ...doc };
@@ -460,10 +461,6 @@ export class MongoCollection {
       const subKey = `audit_logs__clearedAt__${String(subCollection).toLowerCase()}`;
       const subTs = Number(reg[subKey] || 0) || 0;
       if (subTs > clearedAt) clearedAt = subTs;
-      if (String(subCollection).toLowerCase() === 'messages') {
-        const msgCleared = Number(reg['messages__clearedAt'] || 0) || 0;
-        if (msgCleared > clearedAt) clearedAt = msgCleared;
-      }
     }
     return clearedAt;
   }
@@ -503,14 +500,6 @@ export class MongoCollection {
     const set = deletedSet || this.getDeletedSet();
     if (doc._id !== undefined && set.has(String(doc._id))) return true;
     if (doc.id !== undefined && set.has(String(doc.id))) return true;
-
-    if (this.collectionName === 'audit_logs') {
-      if (String(doc.collectionName || '').toLowerCase() === 'messages' && doc.targetId !== undefined) {
-        const reg = loadDeletedRegistry();
-        const msgDeleted = Array.isArray(reg.messages) ? reg.messages : [];
-        if (msgDeleted.includes(String(doc.targetId))) return true;
-      }
-    }
 
     if (this.collectionName === 'messages' || this.collectionName === 'audit_logs') {
       const clearedAt = this.getClearedAt(doc.collectionName);

@@ -735,9 +735,6 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
           if (mutationVersionRef.current !== startVersion) return;
           const cleanLogs = json.data.filter((l) => !isClientDeleted(l));
           setAuditLogs(cleanLogs);
-          if (!filters.collection && !filters.action && !filters.search) {
-            setAuditStats(computeAuditStatsFromLogs(cleanLogs));
-          }
         }
       } else if (res && res.status === 401) {
         setAuditLogs([]);
@@ -767,17 +764,7 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
         const json = await res.json().catch(() => ({}));
         if (json.success && json.data) {
           if (mutationVersionRef.current !== startVersion) return null;
-          if (deletedIdsRef.current.size === 0) {
-            setAuditStats(json.data);
-          } else {
-            setAuditLogs((currentLogs) => {
-              const clean = (Array.isArray(currentLogs) ? currentLogs : []).filter(
-                (l) => !isClientDeleted(l)
-              );
-              setAuditStats(computeAuditStatsFromLogs(clean));
-              return clean;
-            });
-          }
+          setAuditStats(json.data);
           return json.data;
         }
       }
@@ -898,6 +885,7 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
               profile,
               messages,
               auditLogs: serverAuditLogs,
+              auditStats: serverAuditStats,
             } = payload.data;
 
             setIsBackendConnected(true);
@@ -923,7 +911,11 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
                 if (Array.isArray(serverAuditLogs)) {
                   const cleanLogs = serverAuditLogs.filter((l) => !isClientDeleted(l));
                   updateListIfChanged(setAuditLogs, cleanLogs);
-                  setAuditStats(computeAuditStatsFromLogs(cleanLogs));
+                  if (serverAuditStats && typeof serverAuditStats === 'object') {
+                    setAuditStats(serverAuditStats);
+                  } else {
+                    setAuditStats(computeAuditStatsFromLogs(cleanLogs));
+                  }
                 } else {
                   fetchAuditLogs();
                   fetchAuditStats();
@@ -1527,7 +1519,7 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
       method: 'DELETE',
     });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok && res.status !== 404 && json.success === false) {
+    if ((!res.ok && res.status !== 404) || json.success === false) {
       unmarkClientDeleted(strId, existingObj);
       await Promise.all([fetchAuditLogs(), fetchAuditStats()]);
       throw new Error(json.error || 'Failed to delete audit log from database.');
@@ -1867,8 +1859,10 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
         'skills',
         Array.isArray(wirePayload.skills) ? wirePayload.skills.join(', ') : wirePayload.skills || ''
       );
-      if (wirePayload.link) formData.append('link', wirePayload.link);
-      if (wirePayload.preview && !wirePayload.preview.startsWith('data:application/pdf')) {
+      if (wirePayload.link && !String(wirePayload.link).startsWith('data:')) {
+        formData.append('link', wirePayload.link);
+      }
+      if (wirePayload.preview && !String(wirePayload.preview).startsWith('data:')) {
         formData.append('preview', wirePayload.preview);
       }
       requestBody = formData;
@@ -1958,8 +1952,10 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
           Array.isArray(payload.skills) ? payload.skills.join(', ') : payload.skills || ''
         );
       }
-      if (payload.link !== undefined) formData.append('link', payload.link);
-      if (payload.preview && !payload.preview.startsWith('data:application/pdf')) {
+      if (payload.link !== undefined && !String(payload.link).startsWith('data:')) {
+        formData.append('link', payload.link);
+      }
+      if (payload.preview && !String(payload.preview).startsWith('data:')) {
         formData.append('preview', payload.preview);
       }
       requestBody = formData;
@@ -2689,8 +2685,10 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
     }
     notifyRealtimeUpdate('messages');
     refreshPortfolioData(false);
+    fetchAuditLogs();
+    fetchAuditStats();
     return true;
-  }, [adminFetch, refreshPortfolioData]);
+  }, [adminFetch, refreshPortfolioData, fetchAuditLogs, fetchAuditStats]);
 
   const deleteContactMessage = useCallback(async (idOrMsg) => {
     if (!isAdmin) {
@@ -2728,17 +2726,6 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
       )
     );
 
-    // Also optimistically remove any audit log referencing this deleted message
-    setAuditLogs((prev) => {
-      const next = prev.filter(
-        (l) =>
-          String(l.targetId || '') !== strId &&
-          String(l.targetId || '') !== altId
-      );
-      setAuditStats(computeAuditStatsFromLogs(next));
-      return next;
-    });
-
     const res = await adminFetch(buildApiUrl(`/api/contact/messages/${encodeURIComponent(strId)}`), {
       method: 'DELETE',
     });
@@ -2765,17 +2752,7 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
     for (const msg of msgsToClear) {
       markClientDeleted(msg.id, msg._id, msg);
     }
-    const msgLogs = auditLogs.filter((l) => String(l.collectionName || '').toLowerCase() === 'messages');
-    for (const log of msgLogs) {
-      markClientDeleted(log.id, log._id, log);
-    }
-
     setContactMessages([]);
-    setAuditLogs((prev) => {
-      const next = prev.filter((l) => String(l.collectionName || '').toLowerCase() !== 'messages');
-      setAuditStats(computeAuditStatsFromLogs(next));
-      return next;
-    });
 
     const res = await adminFetch(buildApiUrl('/api/contact/messages/clear'), {
       method: 'POST',
@@ -2786,9 +2763,6 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
       for (const msg of msgsToClear) {
         unmarkClientDeleted(msg.id, msg._id, msg);
       }
-      for (const log of msgLogs) {
-        unmarkClientDeleted(log.id, log._id, log);
-      }
       await refreshPortfolioData();
       throw new Error(json.error || 'Failed to clear contact messages from database.');
     }
@@ -2798,7 +2772,7 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
     fetchAuditLogs();
     fetchAuditStats();
     return true;
-  }, [isAdmin, adminFetch, contactMessages, auditLogs, markClientDeleted, unmarkClientDeleted, refreshPortfolioData, fetchAuditLogs, fetchAuditStats, computeAuditStatsFromLogs]);
+  }, [isAdmin, adminFetch, contactMessages, markClientDeleted, unmarkClientDeleted, refreshPortfolioData, fetchAuditLogs, fetchAuditStats]);
 
   const value = {
     // Auth & Status

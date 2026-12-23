@@ -3,8 +3,32 @@ import { AuditLogModel } from '../models/index.js';
 /**
  * Sanitizes a document snapshot to avoid storing circular refs, secrets, or multi-MB base64 blobs in audit logs
  */
-function sanitizeSnapshot(doc) {
+function sanitizeSnapshot(doc, collectionName = '') {
   if (!doc || typeof doc !== 'object') return null;
+
+  if (String(collectionName || '').toLowerCase() === 'messages') {
+    const allowedKeys = [
+      'id',
+      'subject',
+      'status',
+      'inquiryType',
+      'timestamp',
+      'createdAt',
+      'readAt',
+      'updatedAt',
+    ];
+    const safeMsg = {};
+    for (const key of allowedKeys) {
+      if (doc[key] !== undefined && doc[key] !== null) {
+        safeMsg[key] = doc[key];
+      }
+    }
+    if (safeMsg.id === undefined && doc._id !== undefined) {
+      safeMsg.id = String(doc._id);
+    }
+    return safeMsg;
+  }
+
   const clone = { ...doc };
   delete clone.passwordHash;
   delete clone.passwordSalt;
@@ -74,8 +98,8 @@ export async function recordAuditLog({
       targetTitle: String(targetTitle || 'Untitled Item').slice(0, 200),
       changedBy,
       diff: {
-        before: sanitizeSnapshot(before),
-        after: sanitizeSnapshot(after),
+        before: sanitizeSnapshot(before, collectionName),
+        after: sanitizeSnapshot(after, collectionName),
         modifiedFields: Array.isArray(finalModifiedFields) ? finalModifiedFields : [],
       },
       metadata: {
@@ -95,7 +119,8 @@ export async function recordAuditLog({
 
     return saved;
   } catch (err) {
-    console.error('[AuditLogger Error]: Failed to write audit log:', err);
+    const routeLabel = `${req?.method || 'UNKNOWN'} ${req?.originalUrl || req?.url || collectionName}`;
+    console.error(`[AuditLogger Error] (${routeLabel}): Failed to write audit log:`, err);
     return null;
   }
 }

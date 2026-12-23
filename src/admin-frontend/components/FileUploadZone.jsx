@@ -3,7 +3,6 @@ import { Upload, FileText, Image as ImageIcon, X, Check, RefreshCw, Download, Ey
 import {
   PdfCanvasViewer,
   base64ToUint8Array,
-  renderPdfFirstPageToPng,
 } from '../../portfolio-frontend/components/PdfCanvasViewer.jsx';
 
 const convertDataUrlToBlobUrl = (dataUrl) => {
@@ -175,19 +174,6 @@ export const FileUploadZone = ({
             rawFile: file,
           });
         }
-        renderPdfFirstPageToPng(base64Result)
-          .then((previewDataUrl) => {
-            if (previewDataUrl && onChange) {
-              onChange(base64Result, {
-                name: file.name,
-                size: file.size,
-                type: file.type || 'application/pdf',
-                previewDataUrl,
-                rawFile: file,
-              });
-            }
-          })
-          .catch(() => {});
         return;
       }
       if (onChange) {

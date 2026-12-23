@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { MessageModel, AuditLogModel } from '../models/index.js';
+import { MessageModel } from '../models/index.js';
 import { db } from '../db/database.js';
 import { recordAuditLog } from '../services/auditLogger.js';
 import { authenticateAdmin, extractClientDeletedSet } from '../middleware/auth.js';
@@ -427,11 +427,22 @@ contactRouter.post('/', async (req, res) => {
 const markMessageReadHandler = async (req, res) => {
   const id = decodeURIComponent(req.params.id || '').trim();
   try {
+    const existing = await MessageModel.findById(id);
     const updated = await MessageModel.findByIdAndUpdate(id, {
       status: 'read',
       readAt: new Date().toISOString(),
     }, { strictAtlas: true });
     if (updated) {
+      await recordAuditLog({
+        req,
+        action: 'UPDATE',
+        collectionName: 'messages',
+        targetId: updated.id || updated._id || id,
+        targetTitle: `${existing?.name || updated.name || 'Inquiry'} — ${existing?.subject || updated.subject || 'Portfolio Contact Inquiry'}`,
+        before: existing,
+        after: updated,
+        modifiedFields: ['status', 'readAt'],
+      });
       return res.json({ success: true, message: updated, data: updated });
     }
     return res.status(404).json({ success: false, error: 'Message not found' });
@@ -444,10 +455,19 @@ contactRouter.patch('/messages/:id/read', authenticateAdmin, markMessageReadHand
 contactRouter.put('/messages/:id/read', authenticateAdmin, markMessageReadHandler);
 
 // POST /api/contact/messages/clear OR DELETE /api/contact/messages — Clear all contact messages
-const clearAllMessagesHandler = async (_req, res) => {
+const clearAllMessagesHandler = async (req, res) => {
   try {
     const deletedCount = await MessageModel.deleteMany({}, { strictAtlas: true });
-    await AuditLogModel.deleteMany({ collectionName: 'messages' }).catch(() => {});
+    await recordAuditLog({
+      req,
+      action: 'DELETE',
+      collectionName: 'messages',
+      targetId: 'all',
+      targetTitle: `Cleared ${deletedCount} contact inquiries`,
+      before: null,
+      after: null,
+      metadata: { operation: 'CLEAR_ALL', deletedCount },
+    });
     return res.json({
       success: true,
       deletedCount,
@@ -461,7 +481,7 @@ const clearAllMessagesHandler = async (_req, res) => {
 contactRouter.post('/messages/clear', authenticateAdmin, clearAllMessagesHandler);
 contactRouter.delete('/messages', authenticateAdmin, clearAllMessagesHandler);
 
-// DELETE single inquiry from MongoDB (and clean up any audit logs referencing this message)
+// DELETE single inquiry from MongoDB (audit logs are preserved independently)
 contactRouter.delete('/messages/:id', authenticateAdmin, async (req, res) => {
   const id = decodeURIComponent(req.params.id || '').trim();
   try {
@@ -473,13 +493,17 @@ contactRouter.delete('/messages/:id', authenticateAdmin, async (req, res) => {
     if (existing?._id && String(existing._id) !== id) {
       await MessageModel.findByIdAndDelete(String(existing._id), { strictAtlas: true });
     }
-    // Also remove any audit log referencing this deleted message so deleted message data doesn't linger in audit logs
-    const targetIds = new Set([id]);
-    if (existing?.id) targetIds.add(String(existing.id));
-    if (existing?._id) targetIds.add(String(existing._id));
-    for (const tId of targetIds) {
-      await AuditLogModel.deleteMany({ targetId: tId }).catch(() => {});
-    }
+    await recordAuditLog({
+      req,
+      action: 'DELETE',
+      collectionName: 'messages',
+      targetId: existing?.id || existing?._id || id,
+      targetTitle: existing
+        ? `${existing.name || 'Inquiry'} — ${existing.subject || 'Portfolio Contact Inquiry'}`
+        : id,
+      before: existing,
+      after: null,
+    });
     return res.json({
       success: true,
       id,

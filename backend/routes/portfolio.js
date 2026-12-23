@@ -33,6 +33,7 @@ import {
   MAX_PDF_SIZE_BYTES,
   validateUploadedFile,
   uploadBufferToCloudinary,
+  buildCloudinaryPdfPreviewUrl,
   parseCloudinaryUrl,
   deleteFromCloudinary,
 } from '../services/cloudinaryService.js';
@@ -53,6 +54,20 @@ function sendRouteError(res, err, logLabel = null) {
     ? err?.message || 'Database write failed (MongoDB Atlas unavailable). Please try again.'
     : err?.message || 'Internal server error.';
   return res.status(status).json({ success: false, error });
+}
+
+const DATA_URL_REJECT_MESSAGE =
+  'Upload the file as multipart/form-data. Only Cloudinary links are stored in the database.';
+
+function findDataUrlField(body, fields = []) {
+  if (!body || typeof body !== 'object') return null;
+  for (const field of fields) {
+    const val = body[field];
+    if (typeof val === 'string' && val.trim().toLowerCase().startsWith('data:')) {
+      return field;
+    }
+  }
+  return null;
 }
 
 // Multer memory storage with 10 MB ceiling (5 MB image limit enforced in validateUploadedFile)
@@ -415,17 +430,9 @@ portfolioRouter.get('/portfolio', async (req, res) => {
           if (db.auditLogs.isDocDeleted(l, auditDeletedSet)) return false;
           const lId = String(l.id ?? l._id ?? '');
           const lMongoId = String(l._id ?? l.id ?? '');
-          const targetId = String(l.targetId ?? '');
           if (
             clientDeletedSet.has(lId) ||
             clientDeletedSet.has(lMongoId)
-          ) {
-            return false;
-          }
-          if (
-            String(l.collectionName || '').toLowerCase() === 'messages' &&
-            targetId &&
-            msgDeletedSet.has(targetId)
           ) {
             return false;
           }
@@ -820,6 +827,17 @@ portfolioRouter.post('/certifications', authenticateAdmin, handleMultipartFile, 
   let uploadedAsset = null;
   try {
     const bodyData = { ...(req.body || {}) };
+    const badDataField = findDataUrlField(bodyData, [
+      'file',
+      'fileUrl',
+      'image',
+      'preview',
+      'link',
+      'resumeUrl',
+    ]);
+    if (badDataField) {
+      return res.status(400).json({ success: false, error: DATA_URL_REJECT_MESSAGE });
+    }
 
     // If a file was uploaded via multipart/form-data, upload to Cloudinary folder "portfolio/certificates"
     if (req.file) {
@@ -832,9 +850,11 @@ portfolioRouter.post('/certifications', authenticateAdmin, handleMultipartFile, 
       bodyData.file = uploadedAsset.fileUrl;
       if (uploadedAsset.fileType === 'image') {
         bodyData.image = uploadedAsset.fileUrl;
-        bodyData.preview = bodyData.preview || uploadedAsset.fileUrl;
+        bodyData.preview = uploadedAsset.fileUrl;
       } else {
-        bodyData.image = bodyData.preview || '';
+        const derivedPreviewUrl = buildCloudinaryPdfPreviewUrl(uploadedAsset);
+        bodyData.image = derivedPreviewUrl;
+        bodyData.preview = derivedPreviewUrl;
       }
       if (!bodyData.link) {
         bodyData.link = uploadedAsset.fileUrl;
@@ -891,6 +911,17 @@ portfolioRouter.put('/certifications/:id', authenticateAdmin, handleMultipartFil
     const existing = await CertificationModel.findById(rawId);
 
     const bodyData = { ...(req.body || {}) };
+    const badDataField = findDataUrlField(bodyData, [
+      'file',
+      'fileUrl',
+      'image',
+      'preview',
+      'link',
+      'resumeUrl',
+    ]);
+    if (badDataField) {
+      return res.status(400).json({ success: false, error: DATA_URL_REJECT_MESSAGE });
+    }
     if (!req.file && existing) {
       for (const mediaField of ['file', 'fileUrl', 'image', 'preview', 'link']) {
         if (
@@ -917,8 +948,9 @@ portfolioRouter.put('/certifications/:id', authenticateAdmin, handleMultipartFil
         bodyData.image = uploadedAsset.fileUrl;
         bodyData.preview = uploadedAsset.fileUrl;
       } else {
-        bodyData.image = bodyData.preview || '';
-        bodyData.preview = bodyData.preview || '';
+        const derivedPreviewUrl = buildCloudinaryPdfPreviewUrl(uploadedAsset);
+        bodyData.image = derivedPreviewUrl;
+        bodyData.preview = derivedPreviewUrl;
       }
       bodyData.link = bodyData.link || uploadedAsset.fileUrl;
     }
@@ -1507,6 +1539,18 @@ portfolioRouter.put('/profile', authenticateAdmin, async (req, res) => {
   try {
     const existing = await ProfileModel.get();
     const incoming = { ...(req.body || {}) };
+    // Reject base64 data: URLs for certificate/resume link fields (profile hero/about/logo remain supported)
+    const badProfileField = findDataUrlField(incoming, [
+      'file',
+      'fileUrl',
+      'image',
+      'preview',
+      'link',
+      'resumeUrl',
+    ]);
+    if (badProfileField) {
+      return res.status(400).json({ success: false, error: DATA_URL_REJECT_MESSAGE });
+    }
     // Never overwrite stored base64 media in MongoDB with its own /api/profile/media/ proxy URL
     for (const mediaField of ['heroImage', 'aboutImage', 'logoImage', 'resumeUrl']) {
       if (
@@ -1573,6 +1617,18 @@ const handleSaveOrReplaceResume = async (req, res) => {
   try {
     const existingProfile = await ProfileModel.get();
     const nowIso = new Date().toISOString();
+
+    const badResumeField = findDataUrlField(req.body, [
+      'file',
+      'fileUrl',
+      'image',
+      'preview',
+      'link',
+      'resumeUrl',
+    ]);
+    if (badResumeField) {
+      return res.status(400).json({ success: false, error: DATA_URL_REJECT_MESSAGE });
+    }
 
     if (!req.file) {
       return res.status(400).json({

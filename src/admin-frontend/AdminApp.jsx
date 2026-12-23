@@ -628,17 +628,13 @@ export const AdminControlPanel = ({ onNavigateToFrontend }) => {
         ? externalLink
         : '';
 
-      let resolvedPreview =
-        certForm.preview && !certForm.preview.startsWith('data:application/pdf')
+      const hasRawFile = Boolean(certForm.rawFile);
+      const safeExternalPreview =
+        certForm.preview &&
+        !certForm.preview.startsWith('data:') &&
+        !certForm.preview.toLowerCase().includes('.pdf')
           ? certForm.preview
           : '';
-      if (isUploadedPdf && !resolvedPreview && uploadedDoc.startsWith('data:application/pdf')) {
-        try {
-          resolvedPreview = (await renderPdfFirstPageToPng(uploadedDoc)) || '';
-        } catch {
-          resolvedPreview = '';
-        }
-      }
 
       const payload = {
         title: certForm.title.trim(),
@@ -649,10 +645,15 @@ export const AdminControlPanel = ({ onNavigateToFrontend }) => {
         categoryLabel: certCategoryLabels[catKey] || 'Web Development',
         credentialId: certForm.credentialId.trim() || `SK-${Date.now().toString().slice(-6)}`,
         skills: skillsArray,
-        image: isUploadedPdf ? resolvedPreview : primaryDoc,
-        file: pdfOrDocFile || primaryDoc,
-        preview: isUploadedPdf ? resolvedPreview : primaryDoc,
-        link: externalLink || (!uploadedDoc.startsWith('data:') ? pdfOrDocFile : ''),
+        image: hasRawFile ? '' : isUploadedPdf ? safeExternalPreview : primaryDoc,
+        file: hasRawFile ? '' : pdfOrDocFile || primaryDoc,
+        preview: hasRawFile ? '' : isUploadedPdf ? safeExternalPreview : primaryDoc,
+        link:
+          externalLink && !externalLink.startsWith('data:')
+            ? externalLink
+            : !hasRawFile && !uploadedDoc.startsWith('data:')
+            ? pdfOrDocFile
+            : '',
         rawFile: certForm.rawFile || null,
       };
 
