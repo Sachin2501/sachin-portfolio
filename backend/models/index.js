@@ -3,61 +3,61 @@ import { db } from '../db/database.js';
 export const ProjectModel = {
   find: (query = {}) => db.projects.find(query),
   findById: (id) => db.projects.findById(id),
-  create: (doc) => db.projects.create(doc),
-  findByIdAndUpdate: (id, updates) => db.projects.findByIdAndUpdate(id, updates),
-  findByIdAndDelete: (id) => db.projects.findByIdAndDelete(id),
-  deleteMany: (query = {}) => db.projects.deleteMany(query),
+  create: (doc, options = {}) => db.projects.create(doc, options),
+  findByIdAndUpdate: (id, updates, options = {}) => db.projects.findByIdAndUpdate(id, updates, options),
+  findByIdAndDelete: (id, options = {}) => db.projects.findByIdAndDelete(id, options),
+  deleteMany: (query = {}, options = {}) => db.projects.deleteMany(query, options),
   countDocuments: (query = {}) => db.projects.countDocuments(query),
 };
 
 export const CertificationModel = {
   find: (query = {}) => db.certifications.find(query),
   findById: (id) => db.certifications.findById(id),
-  create: (doc) => db.certifications.create(doc),
-  updateOne: (filter, updates) => db.certifications.updateOne(filter, updates),
-  findByIdAndUpdate: (id, updates) => db.certifications.findByIdAndUpdate(id, updates),
-  findByIdAndDelete: (id) => db.certifications.findByIdAndDelete(id),
-  deleteMany: (query = {}) => db.certifications.deleteMany(query),
+  create: (doc, options = {}) => db.certifications.create(doc, options),
+  updateOne: (filter, updates, options = {}) => db.certifications.updateOne(filter, updates, options),
+  findByIdAndUpdate: (id, updates, options = {}) => db.certifications.findByIdAndUpdate(id, updates, options),
+  findByIdAndDelete: (id, options = {}) => db.certifications.findByIdAndDelete(id, options),
+  deleteMany: (query = {}, options = {}) => db.certifications.deleteMany(query, options),
   countDocuments: (query = {}) => db.certifications.countDocuments(query),
 };
 
 export const EducationModel = {
   find: (query = {}) => db.education.find(query),
   findById: (id) => db.education.findById(id),
-  create: (doc) => db.education.create(doc),
-  findByIdAndUpdate: (id, updates) => db.education.findByIdAndUpdate(id, updates),
-  findByIdAndDelete: (id) => db.education.findByIdAndDelete(id),
-  deleteMany: (query = {}) => db.education.deleteMany(query),
+  create: (doc, options = {}) => db.education.create(doc, options),
+  findByIdAndUpdate: (id, updates, options = {}) => db.education.findByIdAndUpdate(id, updates, options),
+  findByIdAndDelete: (id, options = {}) => db.education.findByIdAndDelete(id, options),
+  deleteMany: (query = {}, options = {}) => db.education.deleteMany(query, options),
   countDocuments: (query = {}) => db.education.countDocuments(query),
 };
 
 export const ExperienceModel = {
   find: (query = {}) => db.experience.find(query),
   findById: (id) => db.experience.findById(id),
-  create: (doc) => db.experience.create(doc),
-  findByIdAndUpdate: (id, updates) => db.experience.findByIdAndUpdate(id, updates),
-  findByIdAndDelete: (id) => db.experience.findByIdAndDelete(id),
-  deleteMany: (query = {}) => db.experience.deleteMany(query),
+  create: (doc, options = {}) => db.experience.create(doc, options),
+  findByIdAndUpdate: (id, updates, options = {}) => db.experience.findByIdAndUpdate(id, updates, options),
+  findByIdAndDelete: (id, options = {}) => db.experience.findByIdAndDelete(id, options),
+  deleteMany: (query = {}, options = {}) => db.experience.deleteMany(query, options),
   countDocuments: (query = {}) => db.experience.countDocuments(query),
 };
 
 export const SkillModel = {
   find: (query = {}) => db.skills.find(query),
   findById: (id) => db.skills.findById(id),
-  create: (doc) => db.skills.create(doc),
-  findByIdAndUpdate: (id, updates) => db.skills.findByIdAndUpdate(id, updates),
-  findByIdAndDelete: (id) => db.skills.findByIdAndDelete(id),
-  deleteMany: (query = {}) => db.skills.deleteMany(query),
+  create: (doc, options = {}) => db.skills.create(doc, options),
+  findByIdAndUpdate: (id, updates, options = {}) => db.skills.findByIdAndUpdate(id, updates, options),
+  findByIdAndDelete: (id, options = {}) => db.skills.findByIdAndDelete(id, options),
+  deleteMany: (query = {}, options = {}) => db.skills.deleteMany(query, options),
   countDocuments: (query = {}) => db.skills.countDocuments(query),
 };
 
 export const MessageModel = {
-  find: (query = {}) => db.messages.find(query),
+  find: (query = {}, options = {}) => db.messages.find(query, options),
   findById: (id) => db.messages.findById(id),
-  create: (doc) => db.messages.create(doc),
-  findByIdAndUpdate: (id, updates) => db.messages.findByIdAndUpdate(id, updates),
-  findByIdAndDelete: (id) => db.messages.findByIdAndDelete(id),
-  deleteMany: (query = {}) => db.messages.deleteMany(query),
+  create: (doc, options = {}) => db.messages.create(doc, options),
+  findByIdAndUpdate: (id, updates, options = {}) => db.messages.findByIdAndUpdate(id, updates, options),
+  findByIdAndDelete: (id, options = {}) => db.messages.findByIdAndDelete(id, options),
+  deleteMany: (query = {}, options = {}) => db.messages.deleteMany(query, options),
   countDocuments: (query = {}) => db.messages.countDocuments(query),
 };
 
@@ -73,7 +73,7 @@ export const ProfileModel = {
     );
     return sorted[0] || null;
   },
-  update: async (updates) => {
+  update: async (updates, options = {}) => {
     const all = await db.profile.find();
     const existing =
       all.find((p) => p.id === 'config' || String(p._id) === 'config') ||
@@ -112,7 +112,7 @@ export const ProfileModel = {
         ...cleanUpdates,
         id: 'config',
         updatedAt: new Date().toISOString(),
-      });
+      }, options);
       if (updated) return updated;
     }
     return db.profile.create({
@@ -121,7 +121,7 @@ export const ProfileModel = {
       id: 'config',
       _id: 'config',
       updatedAt: new Date().toISOString(),
-    });
+    }, options);
   },
 };
 
@@ -136,9 +136,9 @@ export const UserModel = {
 };
 
 export const AuditLogModel = {
-  find: (query = {}) => db.auditLogs.find(query),
+  find: (query = {}, options = {}) => db.auditLogs.find(query, options),
   findById: (id) => db.auditLogs.findById(id),
-  create: (doc) => db.auditLogs.create(doc),
+  create: (doc, options = {}) => db.auditLogs.create(doc, options),
   countDocuments: (query = {}) => db.auditLogs.countDocuments(query),
   findByIdAndDelete: (id) => db.auditLogs.findByIdAndDelete(id),
   deleteMany: (query = {}) => db.auditLogs.deleteMany ? db.auditLogs.deleteMany(query) : null,

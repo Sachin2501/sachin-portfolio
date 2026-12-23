@@ -1393,13 +1393,17 @@ export const AdminControlPanel = ({ onNavigateToFrontend }) => {
       if (markContactMessageRead) {
         await markContactMessageRead(id);
       } else {
-        await fetch(buildApiUrl(`/api/contact/messages/${encodeURIComponent(id)}/read`), {
+        const res = await fetch(buildApiUrl(`/api/contact/messages/${encodeURIComponent(id)}/read`), {
           method: 'PATCH',
         });
+        if (!res.ok) {
+          throw new Error('Failed to mark message as read.');
+        }
       }
       fetchBackendData();
-    } catch {
-      // ignore
+    } catch (err) {
+      fetchContactMessages();
+      showToast('Failed to mark message as read: ' + (err?.message || ''), true);
     }
   };
 

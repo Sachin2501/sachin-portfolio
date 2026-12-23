@@ -87,7 +87,7 @@ export async function recordAuditLog({
       },
     };
 
-    const saved = await AuditLogModel.create(logEntry);
+    const saved = await AuditLogModel.create(logEntry, { strictAtlas: true });
 
     console.log(
       `[AuditLog] [${logEntry.action}] on "${collectionName}" ("${logEntry.targetTitle}") by @${changedBy.username} at ${logEntry.timestamp}`

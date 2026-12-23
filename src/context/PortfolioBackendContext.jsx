@@ -1732,6 +1732,10 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
     }
 
     const json = res ? await res.json().catch(() => ({})) : {};
+    if (!res || !res.ok || json.success === false) {
+      await refreshPortfolioData();
+      throw new Error(json.error || 'Failed to update project SEO in database.');
+    }
     mutationVersionRef.current += 1;
 
     setProjectsList((prev) =>
@@ -1791,7 +1795,7 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
       method: 'DELETE',
     });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok && res.status !== 404 && json.success === false) {
+    if ((!res.ok && res.status !== 404) || json.success === false) {
       unmarkClientDeleted(strId, altId, existingObj);
       await refreshPortfolioData();
       throw new Error(json.error || 'Failed to delete project from database.');
@@ -2034,7 +2038,7 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
       method: 'DELETE',
     });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok && res.status !== 404 && json.success === false) {
+    if ((!res.ok && res.status !== 404) || json.success === false) {
       unmarkClientDeleted(strId, altId, existingObj);
       await refreshPortfolioData();
       throw new Error(json.error || 'Failed to delete certification from database.');
@@ -2178,7 +2182,7 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
       method: 'DELETE',
     });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok && res.status !== 404 && json.success === false) {
+    if ((!res.ok && res.status !== 404) || json.success === false) {
       unmarkClientDeleted(strId, altId, existingObj);
       await refreshPortfolioData();
       throw new Error(json.error || 'Failed to delete education from database.');
@@ -2322,7 +2326,7 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
       method: 'DELETE',
     });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok && res.status !== 404 && json.success === false) {
+    if ((!res.ok && res.status !== 404) || json.success === false) {
       unmarkClientDeleted(strId, altId, existingObj);
       await refreshPortfolioData();
       throw new Error(json.error || 'Failed to delete experience from database.');
@@ -2480,7 +2484,7 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
       method: 'DELETE',
     });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok && res.status !== 404 && json.success === false) {
+    if ((!res.ok && res.status !== 404) || json.success === false) {
       unmarkClientDeleted(strId, idOrSkill);
       await refreshPortfolioData();
       throw new Error(json.error || 'Failed to delete skill from database.');
@@ -2678,12 +2682,14 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
     const res = await adminFetch(buildApiUrl(`/api/contact/messages/${encodeURIComponent(strId)}/read`), {
       method: 'PATCH',
     });
-    if (res.ok) {
-      notifyRealtimeUpdate('messages');
-      refreshPortfolioData(false);
-      return true;
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.success === false) {
+      await refreshPortfolioData();
+      throw new Error(json.error || 'Failed to mark message as read.');
     }
-    return false;
+    notifyRealtimeUpdate('messages');
+    refreshPortfolioData(false);
+    return true;
   }, [adminFetch, refreshPortfolioData]);
 
   const deleteContactMessage = useCallback(async (idOrMsg) => {
@@ -2737,7 +2743,7 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
       method: 'DELETE',
     });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok && res.status !== 404 && json.success === false) {
+    if ((!res.ok && res.status !== 404) || json.success === false) {
       unmarkClientDeleted(strId, altId, existingObj);
       await refreshPortfolioData();
       throw new Error(json.error || 'Failed to delete inquiry from database.');
@@ -2779,6 +2785,9 @@ export const PortfolioProvider = ({ children, isAdminView = false }) => {
     if (!res.ok || json.success === false) {
       for (const msg of msgsToClear) {
         unmarkClientDeleted(msg.id, msg._id, msg);
+      }
+      for (const log of msgLogs) {
+        unmarkClientDeleted(log.id, log._id, log);
       }
       await refreshPortfolioData();
       throw new Error(json.error || 'Failed to clear contact messages from database.');

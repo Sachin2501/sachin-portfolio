@@ -18,8 +18,7 @@ function filterActiveAuditLogs(rawLogs = [], req = null) {
     const targetId = String(log.targetId ?? '');
     if (
       clientDeletedSet.has(logId) ||
-      clientDeletedSet.has(logMongoId) ||
-      (targetId && clientDeletedSet.has(targetId))
+      clientDeletedSet.has(logMongoId)
     ) {
       return false;
     }
@@ -47,7 +46,7 @@ auditLogsRouter.get('/', authenticateAdmin, async (req, res) => {
 
     const { collection, action, user, search, limit = '100' } = req.query || {};
 
-    const rawLogs = await AuditLogModel.find();
+    const rawLogs = await AuditLogModel.find({}, { force: true });
     let logs = filterActiveAuditLogs(rawLogs, req);
 
     // Sort newest first
@@ -117,7 +116,7 @@ auditLogsRouter.get('/stats', authenticateAdmin, async (req, res) => {
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
 
-    const rawLogs = await AuditLogModel.find();
+    const rawLogs = await AuditLogModel.find({}, { force: true });
     const logs = filterActiveAuditLogs(rawLogs, req);
 
     const stats = {

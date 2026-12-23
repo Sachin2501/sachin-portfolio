@@ -17,8 +17,8 @@ statsRouter.get('/health', async (_req, res) => {
     rateLimiting: {
       enabled: true,
       engine: 'express-rate-limit',
-      globalLimit: '500 requests / 15 min',
-      contactLimit: '10 messages / hour',
+      globalLimit: '5000 requests / 15 min (non-GET)',
+      contactLimit: '10 messages / 1 hour',
       authLimit: '25 attempts / 15 min',
     },
     database: dbHealth,

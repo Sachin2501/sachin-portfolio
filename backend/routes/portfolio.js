@@ -43,6 +43,18 @@ const PUBLIC_CERT_PREVIEWS_DIR = path.resolve(__dirname, '../../public/certifica
 
 export const portfolioRouter = Router();
 
+function sendRouteError(res, err, logLabel = null) {
+  if (logLabel) {
+    console.error(logLabel, err);
+  }
+  const isAtlasError = Boolean(err?.isAtlasWriteError || err?.statusCode === 503);
+  const status = isAtlasError ? 503 : err?.statusCode || 500;
+  const error = isAtlasError
+    ? err?.message || 'Database write failed (MongoDB Atlas unavailable). Please try again.'
+    : err?.message || 'Internal server error.';
+  return res.status(status).json({ success: false, error });
+}
+
 // Multer memory storage with 10 MB ceiling (5 MB image limit enforced in validateUploadedFile)
 const uploadMemory = multer({
   storage: multer.memoryStorage(),
@@ -406,8 +418,7 @@ portfolioRouter.get('/portfolio', async (req, res) => {
           const targetId = String(l.targetId ?? '');
           if (
             clientDeletedSet.has(lId) ||
-            clientDeletedSet.has(lMongoId) ||
-            (targetId && clientDeletedSet.has(targetId))
+            clientDeletedSet.has(lMongoId)
           ) {
             return false;
           }
@@ -511,7 +522,7 @@ portfolioRouter.post('/projects', authenticateAdmin, async (req, res) => {
       authorUid,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-    });
+    }, { strictAtlas: true });
 
     // Audit Log: Track who created the project
     await recordAuditLog({
@@ -529,8 +540,7 @@ portfolioRouter.post('/projects', authenticateAdmin, async (req, res) => {
       data: newProject,
     });
   } catch (err) {
-    console.error('[MongoDB POST /projects Error]:', err);
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err, '[MongoDB POST /projects Error]:');
   }
 });
 
@@ -571,12 +581,12 @@ portfolioRouter.put('/projects/:id', authenticateAdmin, async (req, res) => {
       updatedAt: new Date().toISOString(),
     };
 
-    let updated = await ProjectModel.findByIdAndUpdate(resolvedId, updates);
+    let updated = await ProjectModel.findByIdAndUpdate(resolvedId, updates, { strictAtlas: true });
     if (!updated) {
       updated = await ProjectModel.create({
         ...updates,
         createdAt: existing?.createdAt || new Date().toISOString(),
-      });
+      }, { strictAtlas: true });
     }
 
     if (updated) {
@@ -601,8 +611,7 @@ portfolioRouter.put('/projects/:id', authenticateAdmin, async (req, res) => {
 
     return res.status(404).json({ success: false, error: 'Project not found in database.' });
   } catch (err) {
-    console.error('[MongoDB PUT /projects/:id Error]:', err);
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err, '[MongoDB PUT /projects/:id Error]:');
   }
 });
 
@@ -674,7 +683,7 @@ portfolioRouter.put('/projects/:id/seo', authenticateAdmin, async (req, res) => 
         ...existing,
         seo: sanitizedSeo,
         updatedAt: nowIso,
-      });
+      }, { strictAtlas: true });
     } else {
       updated = await ProjectModel.create({
         id: resolvedId,
@@ -687,7 +696,7 @@ portfolioRouter.put('/projects/:id/seo', authenticateAdmin, async (req, res) => 
         seo: sanitizedSeo,
         createdAt: nowIso,
         updatedAt: nowIso,
-      });
+      }, { strictAtlas: true });
     }
 
     await recordAuditLog({
@@ -710,8 +719,7 @@ portfolioRouter.put('/projects/:id/seo', authenticateAdmin, async (req, res) => 
       timestamp: nowIso,
     });
   } catch (err) {
-    console.error('[MongoDB PUT /projects/:id/seo Error]:', err);
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err, '[MongoDB PUT /projects/:id/seo Error]:');
   }
 });
 
@@ -720,12 +728,12 @@ portfolioRouter.delete('/projects/:id', authenticateAdmin, async (req, res) => {
   try {
     const rawId = decodeURIComponent(req.params.id || '').trim();
     const existing = await ProjectModel.findById(rawId);
-    const deleted = await ProjectModel.findByIdAndDelete(rawId);
+    const deleted = await ProjectModel.findByIdAndDelete(rawId, { strictAtlas: true });
     if (existing?.id && String(existing.id) !== rawId) {
-      await ProjectModel.findByIdAndDelete(String(existing.id));
+      await ProjectModel.findByIdAndDelete(String(existing.id), { strictAtlas: true });
     }
     if (existing?._id && String(existing._id) !== rawId) {
-      await ProjectModel.findByIdAndDelete(String(existing._id));
+      await ProjectModel.findByIdAndDelete(String(existing._id), { strictAtlas: true });
     }
     if (deleted || existing) {
       await recordAuditLog({
@@ -742,8 +750,7 @@ portfolioRouter.delete('/projects/:id', authenticateAdmin, async (req, res) => {
       message: 'Project deleted permanently from MongoDB database.',
     });
   } catch (err) {
-    console.error('[MongoDB DELETE /projects/:id Error]:', err);
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err, '[MongoDB DELETE /projects/:id Error]:');
   }
 });
 
@@ -851,7 +858,7 @@ portfolioRouter.post('/certifications', authenticateAdmin, handleMultipartFile, 
       authorUid: req.user?.username || 'admin',
       createdAt: nowIso,
       updatedAt: nowIso,
-    });
+    }, { strictAtlas: true });
 
     await recordAuditLog({
       req,
@@ -873,8 +880,7 @@ portfolioRouter.post('/certifications', authenticateAdmin, handleMultipartFile, 
     if (uploadedAsset?.publicId) {
       await deleteFromCloudinary(uploadedAsset.publicId, uploadedAsset.resourceType).catch(() => {});
     }
-    const status = err.statusCode || 500;
-    return res.status(status).json({ success: false, error: err.message });
+    return sendRouteError(res, err);
   }
 });
 
@@ -942,12 +948,12 @@ portfolioRouter.put('/certifications/:id', authenticateAdmin, handleMultipartFil
       updatedAt: new Date().toISOString(),
     };
 
-    let updated = await CertificationModel.findByIdAndUpdate(targetId, payload);
+    let updated = await CertificationModel.findByIdAndUpdate(targetId, payload, { strictAtlas: true });
     if (!updated) {
       updated = await CertificationModel.create({
         ...payload,
         createdAt: existing?.createdAt || new Date().toISOString(),
-      });
+      }, { strictAtlas: true });
     }
 
     // If a new file was uploaded and saved to DB, delete the old file from Cloudinary
@@ -992,8 +998,7 @@ portfolioRouter.put('/certifications/:id', authenticateAdmin, handleMultipartFil
     if (uploadedAsset?.publicId) {
       await deleteFromCloudinary(uploadedAsset.publicId, uploadedAsset.resourceType).catch(() => {});
     }
-    const status = err.statusCode || 500;
-    return res.status(status).json({ success: false, error: err.message });
+    return sendRouteError(res, err);
   }
 });
 
@@ -1046,12 +1051,12 @@ portfolioRouter.delete('/certifications/:id', authenticateAdmin, async (req, res
       }
     }
 
-    const deleted = await CertificationModel.findByIdAndDelete(rawId);
+    const deleted = await CertificationModel.findByIdAndDelete(rawId, { strictAtlas: true });
     if (existing?.id && String(existing.id) !== rawId) {
-      await CertificationModel.findByIdAndDelete(String(existing.id));
+      await CertificationModel.findByIdAndDelete(String(existing.id), { strictAtlas: true });
     }
     if (existing?._id && String(existing._id) !== rawId) {
-      await CertificationModel.findByIdAndDelete(String(existing._id));
+      await CertificationModel.findByIdAndDelete(String(existing._id), { strictAtlas: true });
     }
     if (deleted || existing) {
       await recordAuditLog({
@@ -1070,7 +1075,7 @@ portfolioRouter.delete('/certifications/:id', authenticateAdmin, async (req, res
       message: cloudinaryNotice || 'Certification deleted from Cloudinary and MongoDB.',
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return sendRouteError(res, err);
   }
 });
 
@@ -1103,7 +1108,7 @@ portfolioRouter.post('/education', authenticateAdmin, async (req, res) => {
       authorUid: req.user?.username || 'admin',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-    });
+    }, { strictAtlas: true });
 
     await recordAuditLog({
       req,
@@ -1116,7 +1121,7 @@ portfolioRouter.post('/education', authenticateAdmin, async (req, res) => {
 
     res.status(201).json({ success: true, data: newEdu });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err);
   }
 });
 
@@ -1152,12 +1157,12 @@ portfolioRouter.put('/education/:id', authenticateAdmin, async (req, res) => {
       updatedAt: new Date().toISOString(),
     };
 
-    let updated = await EducationModel.findByIdAndUpdate(targetId, payload);
+    let updated = await EducationModel.findByIdAndUpdate(targetId, payload, { strictAtlas: true });
     if (!updated) {
       updated = await EducationModel.create({
         ...payload,
         createdAt: existing?.createdAt || new Date().toISOString(),
-      });
+      }, { strictAtlas: true });
     }
 
     if (updated) {
@@ -1175,7 +1180,7 @@ portfolioRouter.put('/education/:id', authenticateAdmin, async (req, res) => {
     }
     return res.status(404).json({ success: false, error: 'Record not found' });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err);
   }
 });
 
@@ -1183,12 +1188,12 @@ portfolioRouter.delete('/education/:id', authenticateAdmin, async (req, res) => 
   try {
     const rawId = decodeURIComponent(req.params.id || '').trim();
     const existing = await EducationModel.findById(rawId);
-    const deleted = await EducationModel.findByIdAndDelete(rawId);
+    const deleted = await EducationModel.findByIdAndDelete(rawId, { strictAtlas: true });
     if (existing?.id && String(existing.id) !== rawId) {
-      await EducationModel.findByIdAndDelete(String(existing.id));
+      await EducationModel.findByIdAndDelete(String(existing.id), { strictAtlas: true });
     }
     if (existing?._id && String(existing._id) !== rawId) {
-      await EducationModel.findByIdAndDelete(String(existing._id));
+      await EducationModel.findByIdAndDelete(String(existing._id), { strictAtlas: true });
     }
     if (deleted || existing) {
       await recordAuditLog({
@@ -1202,7 +1207,7 @@ portfolioRouter.delete('/education/:id', authenticateAdmin, async (req, res) => 
     }
     return res.json({ success: true, message: 'Education record deleted from MongoDB' });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err);
   }
 });
 
@@ -1240,7 +1245,7 @@ portfolioRouter.post('/experience', authenticateAdmin, async (req, res) => {
       authorUid: req.user?.username || 'admin',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-    });
+    }, { strictAtlas: true });
 
     // Audit Log: Track who created the experience record
     await recordAuditLog({
@@ -1254,7 +1259,7 @@ portfolioRouter.post('/experience', authenticateAdmin, async (req, res) => {
 
     res.status(201).json({ success: true, data: newExp });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err);
   }
 });
 
@@ -1285,12 +1290,12 @@ portfolioRouter.put('/experience/:id', authenticateAdmin, async (req, res) => {
       updatedAt: new Date().toISOString(),
     };
 
-    let updated = await ExperienceModel.findByIdAndUpdate(targetId, payload);
+    let updated = await ExperienceModel.findByIdAndUpdate(targetId, payload, { strictAtlas: true });
     if (!updated) {
       updated = await ExperienceModel.create({
         ...payload,
         createdAt: existing?.createdAt || new Date().toISOString(),
-      });
+      }, { strictAtlas: true });
     }
 
     if (updated) {
@@ -1310,7 +1315,7 @@ portfolioRouter.put('/experience/:id', authenticateAdmin, async (req, res) => {
     }
     return res.status(404).json({ success: false, error: 'Experience not found' });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err);
   }
 });
 
@@ -1318,12 +1323,12 @@ portfolioRouter.delete('/experience/:id', authenticateAdmin, async (req, res) =>
   try {
     const rawId = decodeURIComponent(req.params.id || '').trim();
     const existing = await ExperienceModel.findById(rawId);
-    const deleted = await ExperienceModel.findByIdAndDelete(rawId);
+    const deleted = await ExperienceModel.findByIdAndDelete(rawId, { strictAtlas: true });
     if (existing?.id && String(existing.id) !== rawId) {
-      await ExperienceModel.findByIdAndDelete(String(existing.id));
+      await ExperienceModel.findByIdAndDelete(String(existing.id), { strictAtlas: true });
     }
     if (existing?._id && String(existing._id) !== rawId) {
-      await ExperienceModel.findByIdAndDelete(String(existing._id));
+      await ExperienceModel.findByIdAndDelete(String(existing._id), { strictAtlas: true });
     }
     if (deleted || existing) {
       await recordAuditLog({
@@ -1337,7 +1342,7 @@ portfolioRouter.delete('/experience/:id', authenticateAdmin, async (req, res) =>
     }
     return res.json({ success: true, message: 'Experience deleted from MongoDB' });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err);
   }
 });
 
@@ -1375,7 +1380,7 @@ portfolioRouter.post('/skills', authenticateAdmin, async (req, res) => {
       authorUid: req.user?.username || 'admin',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-    });
+    }, { strictAtlas: true });
 
     await recordAuditLog({
       req,
@@ -1388,7 +1393,7 @@ portfolioRouter.post('/skills', authenticateAdmin, async (req, res) => {
 
     res.status(201).json({ success: true, data: newSkill });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err);
   }
 });
 
@@ -1426,7 +1431,7 @@ portfolioRouter.put('/skills/:id', authenticateAdmin, async (req, res) => {
       id: targetId,
       _id: targetId,
       updatedAt: new Date().toISOString(),
-    });
+    }, { strictAtlas: true });
 
     if (!updated) {
       updated = await SkillModel.create({
@@ -1437,7 +1442,7 @@ portfolioRouter.put('/skills/:id', authenticateAdmin, async (req, res) => {
         authorUid: req.user?.username || 'admin',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-      });
+      }, { strictAtlas: true });
     }
 
     await recordAuditLog({
@@ -1453,7 +1458,7 @@ portfolioRouter.put('/skills/:id', authenticateAdmin, async (req, res) => {
 
     return res.json({ success: true, data: updated, message: 'Skill updated in MongoDB' });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err);
   }
 });
 
@@ -1461,12 +1466,12 @@ portfolioRouter.delete('/skills/:id', authenticateAdmin, async (req, res) => {
   try {
     const rawId = decodeURIComponent(req.params.id || '').trim();
     const existing = await SkillModel.findById(rawId);
-    const deleted = await SkillModel.findByIdAndDelete(rawId);
+    const deleted = await SkillModel.findByIdAndDelete(rawId, { strictAtlas: true });
     if (existing?.id && String(existing.id) !== rawId) {
-      await SkillModel.findByIdAndDelete(String(existing.id));
+      await SkillModel.findByIdAndDelete(String(existing.id), { strictAtlas: true });
     }
     if (existing?._id && String(existing._id) !== rawId) {
-      await SkillModel.findByIdAndDelete(String(existing._id));
+      await SkillModel.findByIdAndDelete(String(existing._id), { strictAtlas: true });
     }
     if (deleted || existing) {
       await recordAuditLog({
@@ -1480,7 +1485,7 @@ portfolioRouter.delete('/skills/:id', authenticateAdmin, async (req, res) => {
     }
     return res.json({ success: true, message: 'Skill deleted from MongoDB' });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err);
   }
 });
 
@@ -1515,7 +1520,7 @@ portfolioRouter.put('/profile', authenticateAdmin, async (req, res) => {
       ...incoming,
       authorUid: req.user?.username || 'admin',
       updatedAt: new Date().toISOString(),
-    });
+    }, { strictAtlas: true });
     await recordAuditLog({
       req,
       action: 'UPDATE',
@@ -1532,7 +1537,7 @@ portfolioRouter.put('/profile', authenticateAdmin, async (req, res) => {
       message: 'Profile updated in MongoDB',
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendRouteError(res, err);
   }
 });
 
@@ -1600,7 +1605,7 @@ const handleSaveOrReplaceResume = async (req, res) => {
       originalName: uploadedAsset.originalName,
       authorUid: req.user?.username || 'admin',
       updatedAt: nowIso,
-    });
+    }, { strictAtlas: true });
 
     // 3. Delete the old Cloudinary resume file if one existed previously
     const oldResume = existingProfile?.resume;
@@ -1645,8 +1650,7 @@ const handleSaveOrReplaceResume = async (req, res) => {
     if (uploadedAsset?.publicId) {
       await deleteFromCloudinary(uploadedAsset.publicId, uploadedAsset.resourceType).catch(() => {});
     }
-    const status = err.statusCode || 500;
-    return res.status(status).json({ success: false, error: err.message });
+    return sendRouteError(res, err);
   }
 };
 
@@ -1695,7 +1699,7 @@ portfolioRouter.delete('/resume', authenticateAdmin, async (req, res) => {
       originalName: '',
       authorUid: req.user?.username || 'admin',
       updatedAt: nowIso,
-    });
+    }, { strictAtlas: true });
 
     await recordAuditLog({
       req,
@@ -1716,7 +1720,7 @@ portfolioRouter.delete('/resume', authenticateAdmin, async (req, res) => {
       message: cloudinaryNotice || 'Resume removed from Cloudinary and cleared in MongoDB.',
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return sendRouteError(res, err);
   }
 });
 

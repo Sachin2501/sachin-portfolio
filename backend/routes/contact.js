@@ -6,6 +6,15 @@ import { authenticateAdmin, extractClientDeletedSet } from '../middleware/auth.j
 
 export const contactRouter = Router();
 
+function sendContactError(res, err) {
+  const isAtlasError = Boolean(err?.isAtlasWriteError || err?.statusCode === 503);
+  const status = isAtlasError ? 503 : err?.statusCode || 500;
+  const error = isAtlasError
+    ? err?.message || 'Database write failed (MongoDB Atlas unavailable). Please try again.'
+    : err?.message || 'Internal server error.';
+  return res.status(status).json({ success: false, error });
+}
+
 // GET all contact messages from MongoDB (restricted to authenticated admin sessions, sorted newest first)
 contactRouter.get('/messages', authenticateAdmin, async (req, res) => {
   try {
@@ -14,7 +23,7 @@ contactRouter.get('/messages', authenticateAdmin, async (req, res) => {
     res.setHeader('Expires', '0');
 
     const clientDeletedSet = extractClientDeletedSet(req);
-    const messages = await MessageModel.find({});
+    const messages = await MessageModel.find({}, { force: true });
     const deletedSet = db.messages.getDeletedSet();
 
     const filtered = Array.isArray(messages)
@@ -359,7 +368,7 @@ contactRouter.post('/', async (req, res) => {
       timestamp: nowIso,
       createdAt: nowIso,
       status: 'unread',
-    });
+    }, { strictAtlas: true });
 
     await recordAuditLog({
       req,
@@ -410,7 +419,7 @@ contactRouter.post('/', async (req, res) => {
       data: newDoc,
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return sendContactError(res, err);
   }
 });
 
@@ -421,13 +430,13 @@ const markMessageReadHandler = async (req, res) => {
     const updated = await MessageModel.findByIdAndUpdate(id, {
       status: 'read',
       readAt: new Date().toISOString(),
-    });
+    }, { strictAtlas: true });
     if (updated) {
       return res.json({ success: true, message: updated, data: updated });
     }
     return res.status(404).json({ success: false, error: 'Message not found' });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return sendContactError(res, err);
   }
 };
 
@@ -437,7 +446,7 @@ contactRouter.put('/messages/:id/read', authenticateAdmin, markMessageReadHandle
 // POST /api/contact/messages/clear OR DELETE /api/contact/messages — Clear all contact messages
 const clearAllMessagesHandler = async (_req, res) => {
   try {
-    const deletedCount = await MessageModel.deleteMany({});
+    const deletedCount = await MessageModel.deleteMany({}, { strictAtlas: true });
     await AuditLogModel.deleteMany({ collectionName: 'messages' }).catch(() => {});
     return res.json({
       success: true,
@@ -445,7 +454,7 @@ const clearAllMessagesHandler = async (_req, res) => {
       message: 'All contact inquiries permanently cleared from MongoDB.',
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return sendContactError(res, err);
   }
 };
 
@@ -457,12 +466,12 @@ contactRouter.delete('/messages/:id', authenticateAdmin, async (req, res) => {
   const id = decodeURIComponent(req.params.id || '').trim();
   try {
     const existing = await MessageModel.findById(id);
-    await MessageModel.findByIdAndDelete(id);
+    await MessageModel.findByIdAndDelete(id, { strictAtlas: true });
     if (existing?.id && String(existing.id) !== id) {
-      await MessageModel.findByIdAndDelete(String(existing.id));
+      await MessageModel.findByIdAndDelete(String(existing.id), { strictAtlas: true });
     }
     if (existing?._id && String(existing._id) !== id) {
-      await MessageModel.findByIdAndDelete(String(existing._id));
+      await MessageModel.findByIdAndDelete(String(existing._id), { strictAtlas: true });
     }
     // Also remove any audit log referencing this deleted message so deleted message data doesn't linger in audit logs
     const targetIds = new Set([id]);
@@ -477,7 +486,7 @@ contactRouter.delete('/messages/:id', authenticateAdmin, async (req, res) => {
       message: 'Inquiry permanently removed from MongoDB database.',
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return sendContactError(res, err);
   }
 });
 

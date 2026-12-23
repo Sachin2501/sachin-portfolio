@@ -3,7 +3,7 @@ import rateLimit from 'express-rate-limit';
 /**
  * 1. Global API Rate Limiter
  * Guards all /api/* routes against excessive traffic and abuse.
- * Window: 15 minutes, Limit: 500 requests per IP.
+ * Window: 15 minutes, Limit: 5000 requests per IP (GET requests are skipped).
  */
 export const globalApiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -33,8 +33,8 @@ export const globalApiLimiter = rateLimit({
  * GET, PATCH, and DELETE requests for Admin Inbox & API Monitor are exempted.
  */
 export const contactRateLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 100,
+  windowMs: 60 * 60 * 1000,
+  max: 10,
   standardHeaders: true,
   legacyHeaders: false,
   skip: (req) => req.method !== 'POST',

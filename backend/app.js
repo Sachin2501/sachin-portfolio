@@ -161,7 +161,12 @@ app.use('/api', (req, res, next) => {
 });
 
 // 2. Specific Route Rate Limiters for heightened protection
-app.use('/api/contact', contactRateLimiter, contactRouter);
+app.use(
+  '/api/contact',
+  (req, res, next) =>
+    req.method === 'POST' && req.path === '/' ? contactRateLimiter(req, res, next) : next(),
+  contactRouter
+);
 app.use('/api/auth', authRateLimiter, authRouter);
 app.use('/api/analytics/track', analyticsRateLimiter);
 app.use('/api/mongo/connect', authRateLimiter);
@@ -182,10 +187,10 @@ app.get('/api', (_req, res) => {
       status: 'active',
       engine: 'express-rate-limit',
       policies: {
-        global: '500 requests per 15 minutes',
+        global: '5000 requests per 15 minutes',
         contact: '10 messages per 1 hour (anti-spam)',
         auth: '25 attempts per 15 minutes (brute-force guard)',
-        analytics: '60 pings per minute',
+        analytics: '300 pings per minute',
       },
     },
     version: '2.1.0',

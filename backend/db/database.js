@@ -439,10 +439,10 @@ export class MongoCollection {
     this.emitChange(action, targetId);
   }
 
-  async ensureConnected() {
+  async ensureConnected(timeoutMs = 3500) {
     if (this.dbOwner && this.dbOwner._connectPromise) {
       try {
-        await withTimeout(this.dbOwner._connectPromise, 3500);
+        await withTimeout(this.dbOwner._connectPromise, timeoutMs);
       } catch {}
     }
   }
@@ -505,7 +505,6 @@ export class MongoCollection {
     if (doc.id !== undefined && set.has(String(doc.id))) return true;
 
     if (this.collectionName === 'audit_logs') {
-      if (doc.targetId !== undefined && set.has(String(doc.targetId))) return true;
       if (String(doc.collectionName || '').toLowerCase() === 'messages' && doc.targetId !== undefined) {
         const reg = loadDeletedRegistry();
         const msgDeleted = Array.isArray(reg.messages) ? reg.messages : [];
@@ -691,10 +690,17 @@ export class MongoCollection {
         }
         this._lastAtlasPull = Date.now();
       } else {
-        // Remote MongoDB Atlas collection is empty for audit_logs or messages: clear local cache to match Atlas
+        // Remote MongoDB Atlas collection is empty for audit_logs or messages: clear local cache unless a fresh local write just occurred
         if (this.collectionName === 'audit_logs' || this.collectionName === 'messages') {
-          this.memoryCache = [];
-          this.saveData();
+          const hasFreshLocalWrite =
+            this._lastLocalWriteAt &&
+            Date.now() - this._lastLocalWriteAt < 5000 &&
+            this.memoryCache &&
+            this.memoryCache.length > 0;
+          if (!hasFreshLocalWrite) {
+            this.memoryCache = [];
+            this.saveData();
+          }
         }
         this._lastAtlasPull = Date.now();
       }
@@ -1003,8 +1009,47 @@ export class MongoCollection {
     return null;
   }
 
-  async insertOne(doc) {
-    await this.ensureConnected();
+  async ensureStrictAtlasReady() {
+    await this.ensureConnected(8000);
+    if (!this.realCollection && this.dbOwner?.connectToRealMongo) {
+      try {
+        this.dbOwner._connectPromise = this.dbOwner.connectToRealMongo();
+        await withTimeout(this.dbOwner._connectPromise, 8000);
+      } catch (err) {
+        console.error(`[MongoDB Node.js] Reconnect attempt failed on ${this.collectionName}:`, err.message);
+      }
+      if (!this.realCollection) {
+        const err = new Error(`Database connection unavailable (${this.collectionName}: MongoDB Atlas not ready).`);
+        err.statusCode = 503;
+        err.isAtlasWriteError = true;
+        throw err;
+      }
+    }
+  }
+
+  tagAtlasWriteError(err) {
+    if (!err || typeof err !== 'object') {
+      const wrapped = new Error('Database write failed (MongoDB Atlas unavailable).');
+      wrapped.statusCode = 503;
+      wrapped.isAtlasWriteError = true;
+      return wrapped;
+    }
+    err.statusCode = 503;
+    err.isAtlasWriteError = true;
+    return err;
+  }
+
+  async insertOne(doc, options = {}) {
+    const strictAtlas = Boolean(options?.strictAtlas && this.dbOwner?.isAtlasConfigured?.());
+    if (strictAtlas) {
+      await this.ensureStrictAtlasReady();
+    } else {
+      await this.ensureConnected(3500);
+    }
+
+    const prevCache = strictAtlas ? [...this.memoryCache] : null;
+    const prevDeletedRegistry = strictAtlas ? JSON.parse(JSON.stringify(loadDeletedRegistry())) : null;
+
     this._writeVersion++;
     this._lastLocalWriteAt = Date.now();
     const now = new Date().toISOString();
@@ -1033,6 +1078,7 @@ export class MongoCollection {
     // Sync to live MongoDB Atlas and await completion so Atlas is immediately consistent
     if (this.realCollection) {
       const col = this.realCollection;
+      let syncError = null;
       this._pendingWrites++;
       const syncTask = this.enqueueMongoSync(async () => {
         try {
@@ -1043,13 +1089,31 @@ export class MongoCollection {
 
           const { _id: _omit, ...safePayload } = newDoc;
           const filter = buildMongoOrFilter([id, strId]);
-          const res = filter ? await col.updateMany(filter, { $set: safePayload }) : { matchedCount: 0 };
-          if (!res || res.matchedCount === 0) {
-            await col.updateOne(
-              { _id: strId },
-              { $set: safePayload },
-              { upsert: true }
-            );
+          const writeOnce = async () => {
+            const res = filter ? await col.updateMany(filter, { $set: safePayload }) : { matchedCount: 0 };
+            if (!res || res.matchedCount === 0) {
+              await col.updateOne(
+                { _id: strId },
+                { $set: safePayload },
+                { upsert: true }
+              );
+            }
+          };
+
+          if (strictAtlas) {
+            try {
+              await withTimeout(writeOnce(), 5000);
+            } catch (firstErr) {
+              console.warn(`[MongoDB Node.js] Retrying strictAtlas insertOne on ${this.collectionName}:`, firstErr.message);
+              await withTimeout(writeOnce(), 5000);
+            }
+          } else {
+            await writeOnce();
+          }
+        } catch (err) {
+          syncError = err;
+          if (!strictAtlas) {
+            throw err;
           }
         } finally {
           this._pendingWrites = Math.max(0, this._pendingWrites - 1);
@@ -1057,19 +1121,44 @@ export class MongoCollection {
           this._lastAtlasPull = Date.now();
         }
       });
-      await withTimeout(syncTask, 5000).catch(() => {});
+
+      if (strictAtlas) {
+        try {
+          await withTimeout(syncTask, 12000);
+        } catch (waitErr) {
+          syncError = syncError || waitErr;
+        }
+        if (syncError) {
+          this.memoryCache = prevCache;
+          saveDeletedRegistry(prevDeletedRegistry);
+          this.saveData();
+          console.error(`[MongoDB Node.js] strictAtlas insertOne failed on ${this.collectionName}:`, syncError.message);
+          throw this.tagAtlasWriteError(syncError);
+        }
+      } else {
+        await withTimeout(syncTask, 5000).catch(() => {});
+      }
     }
 
     await this.notifyWrite('CREATE', strId);
     return newDoc;
   }
 
-  async create(doc) {
-    return this.insertOne(doc);
+  async create(doc, options = {}) {
+    return this.insertOne(doc, options);
   }
 
-  async updateOne(filter, updates) {
-    await this.ensureConnected();
+  async updateOne(filter, updates, options = {}) {
+    const strictAtlas = Boolean(options?.strictAtlas && this.dbOwner?.isAtlasConfigured?.());
+    if (strictAtlas) {
+      await this.ensureStrictAtlasReady();
+    } else {
+      await this.ensureConnected(3500);
+    }
+
+    const prevCache = strictAtlas ? [...this.memoryCache] : null;
+    const prevDeletedRegistry = strictAtlas ? JSON.parse(JSON.stringify(loadDeletedRegistry())) : null;
+
     this._writeVersion++;
     this._lastLocalWriteAt = Date.now();
     const now = new Date().toISOString();
@@ -1145,6 +1234,7 @@ export class MongoCollection {
     if (this.realCollection && updatedDoc) {
       const col = this.realCollection;
       const docToSync = { ...updatedDoc };
+      let syncError = null;
       this._pendingWrites++;
       const syncTask = this.enqueueMongoSync(async () => {
         try {
@@ -1164,14 +1254,32 @@ export class MongoCollection {
                 )
               : { ...filter };
 
-          const res = await col.updateMany(mongoFilter, { $set: safePatch });
-          if (!res || res.matchedCount === 0) {
-            const fallbackId = String(docToSync._id || docToSync.id || strTargetId);
-            await col.updateOne(
-              { _id: fallbackId },
-              { $set: safePatch },
-              { upsert: true }
-            );
+          const writeOnce = async () => {
+            const res = await col.updateMany(mongoFilter, { $set: safePatch });
+            if (!res || res.matchedCount === 0) {
+              const fallbackId = String(docToSync._id || docToSync.id || strTargetId);
+              await col.updateOne(
+                { _id: fallbackId },
+                { $set: safePatch },
+                { upsert: true }
+              );
+            }
+          };
+
+          if (strictAtlas) {
+            try {
+              await withTimeout(writeOnce(), 5000);
+            } catch (firstErr) {
+              console.warn(`[MongoDB Node.js] Retrying strictAtlas updateOne on ${this.collectionName}:`, firstErr.message);
+              await withTimeout(writeOnce(), 5000);
+            }
+          } else {
+            await writeOnce();
+          }
+        } catch (err) {
+          syncError = err;
+          if (!strictAtlas) {
+            throw err;
           }
         } finally {
           this._pendingWrites = Math.max(0, this._pendingWrites - 1);
@@ -1179,7 +1287,23 @@ export class MongoCollection {
           this._lastAtlasPull = Date.now();
         }
       });
-      await withTimeout(syncTask, 5000).catch(() => {});
+
+      if (strictAtlas) {
+        try {
+          await withTimeout(syncTask, 12000);
+        } catch (waitErr) {
+          syncError = syncError || waitErr;
+        }
+        if (syncError) {
+          this.memoryCache = prevCache;
+          saveDeletedRegistry(prevDeletedRegistry);
+          this.saveData();
+          console.error(`[MongoDB Node.js] strictAtlas updateOne failed on ${this.collectionName}:`, syncError.message);
+          throw this.tagAtlasWriteError(syncError);
+        }
+      } else {
+        await withTimeout(syncTask, 5000).catch(() => {});
+      }
     }
 
     if (updatedDoc) {
@@ -1188,12 +1312,21 @@ export class MongoCollection {
     return updatedDoc;
   }
 
-  async findByIdAndUpdate(id, updates) {
-    return await this.updateOne({ _id: id }, updates);
+  async findByIdAndUpdate(id, updates, options = {}) {
+    return await this.updateOne({ _id: id }, updates, options);
   }
 
-  async deleteOne(filter) {
-    await this.ensureConnected();
+  async deleteOne(filter, options = {}) {
+    const strictAtlas = Boolean(options?.strictAtlas && this.dbOwner?.isAtlasConfigured?.());
+    if (strictAtlas) {
+      await this.ensureStrictAtlasReady();
+    } else {
+      await this.ensureConnected(3500);
+    }
+
+    const prevCache = strictAtlas ? [...this.memoryCache] : null;
+    const prevDeletedRegistry = strictAtlas ? JSON.parse(JSON.stringify(loadDeletedRegistry())) : null;
+
     this._writeVersion++;
     this._lastLocalWriteAt = Date.now();
     const targetId = filter._id !== undefined ? filter._id : filter.id;
@@ -1255,6 +1388,7 @@ export class MongoCollection {
 
     if (this.realCollection) {
       const col = this.realCollection;
+      let syncError = null;
       this._pendingWrites++;
       const syncTask = this.enqueueMongoSync(async () => {
         try {
@@ -1266,8 +1400,26 @@ export class MongoCollection {
                 )
               : { ...filter };
 
-          if (mongoFilter) {
-            await col.deleteMany(mongoFilter);
+          const writeOnce = async () => {
+            if (mongoFilter) {
+              await col.deleteMany(mongoFilter);
+            }
+          };
+
+          if (strictAtlas) {
+            try {
+              await withTimeout(writeOnce(), 5000);
+            } catch (firstErr) {
+              console.warn(`[MongoDB Node.js] Retrying strictAtlas deleteOne on ${this.collectionName}:`, firstErr.message);
+              await withTimeout(writeOnce(), 5000);
+            }
+          } else {
+            await writeOnce();
+          }
+        } catch (err) {
+          syncError = err;
+          if (!strictAtlas) {
+            throw err;
           }
         } finally {
           this._pendingWrites = Math.max(0, this._pendingWrites - 1);
@@ -1275,19 +1427,44 @@ export class MongoCollection {
           this._lastAtlasPull = Date.now();
         }
       });
-      await withTimeout(syncTask, 4000).catch(() => {});
+
+      if (strictAtlas) {
+        try {
+          await withTimeout(syncTask, 12000);
+        } catch (waitErr) {
+          syncError = syncError || waitErr;
+        }
+        if (syncError) {
+          this.memoryCache = prevCache;
+          saveDeletedRegistry(prevDeletedRegistry);
+          this.saveData();
+          console.error(`[MongoDB Node.js] strictAtlas deleteOne failed on ${this.collectionName}:`, syncError.message);
+          throw this.tagAtlasWriteError(syncError);
+        }
+      } else {
+        await withTimeout(syncTask, 4000).catch(() => {});
+      }
     }
 
     await this.notifyWrite('DELETE', strTargetId);
     return this.memoryCache.length < beforeLen || Boolean(this.realCollection);
   }
 
-  async findByIdAndDelete(id) {
-    return await this.deleteOne({ _id: id });
+  async findByIdAndDelete(id, options = {}) {
+    return await this.deleteOne({ _id: id }, options);
   }
 
-  async deleteMany(filter = {}) {
-    await this.ensureConnected();
+  async deleteMany(filter = {}, options = {}) {
+    const strictAtlas = Boolean(options?.strictAtlas && this.dbOwner?.isAtlasConfigured?.());
+    if (strictAtlas) {
+      await this.ensureStrictAtlasReady();
+    } else {
+      await this.ensureConnected(3500);
+    }
+
+    const prevCache = strictAtlas ? [...this.memoryCache] : null;
+    const prevDeletedRegistry = strictAtlas ? JSON.parse(JSON.stringify(loadDeletedRegistry())) : null;
+
     this._writeVersion++;
     this._lastLocalWriteAt = Date.now();
     const isClearAll = !filter || Object.keys(filter).length === 0;
@@ -1310,9 +1487,6 @@ export class MongoCollection {
       if (m._id !== undefined) idsToTombstone.push(String(m._id));
       if (m.id !== undefined) idsToTombstone.push(String(m.id));
     }
-    if (filter && filter.targetId) {
-      idsToTombstone.push(String(filter.targetId));
-    }
     if (isClearAll) {
       this.markClearedAt(null, Date.now());
     } else if (this.collectionName === 'audit_logs' && filter && filter.collectionName) {
@@ -1324,20 +1498,39 @@ export class MongoCollection {
 
     if (this.realCollection) {
       const col = this.realCollection;
+      let syncError = null;
       this._pendingWrites++;
       const syncTask = this.enqueueMongoSync(async () => {
         try {
-          if (isClearAll) {
-            await col.deleteMany({});
-          } else if (idsToTombstone.length > 0) {
-            const mongoFilter = buildMongoOrFilter(idsToTombstone, filter);
-            if (mongoFilter) {
-              await col.deleteMany(mongoFilter);
+          const writeOnce = async () => {
+            if (isClearAll) {
+              await col.deleteMany({});
+            } else if (idsToTombstone.length > 0) {
+              const mongoFilter = buildMongoOrFilter(idsToTombstone, filter);
+              if (mongoFilter) {
+                await col.deleteMany(mongoFilter);
+              } else {
+                await col.deleteMany(filter);
+              }
             } else {
               await col.deleteMany(filter);
             }
+          };
+
+          if (strictAtlas) {
+            try {
+              await withTimeout(writeOnce(), 5000);
+            } catch (firstErr) {
+              console.warn(`[MongoDB Node.js] Retrying strictAtlas deleteMany on ${this.collectionName}:`, firstErr.message);
+              await withTimeout(writeOnce(), 5000);
+            }
           } else {
-            await col.deleteMany(filter);
+            await writeOnce();
+          }
+        } catch (err) {
+          syncError = err;
+          if (!strictAtlas) {
+            throw err;
           }
         } finally {
           this._pendingWrites = Math.max(0, this._pendingWrites - 1);
@@ -1345,7 +1538,23 @@ export class MongoCollection {
           this._lastAtlasPull = Date.now();
         }
       });
-      await withTimeout(syncTask, 5000).catch(() => {});
+
+      if (strictAtlas) {
+        try {
+          await withTimeout(syncTask, 12000);
+        } catch (waitErr) {
+          syncError = syncError || waitErr;
+        }
+        if (syncError) {
+          this.memoryCache = prevCache;
+          saveDeletedRegistry(prevDeletedRegistry);
+          this.saveData();
+          console.error(`[MongoDB Node.js] strictAtlas deleteMany failed on ${this.collectionName}:`, syncError.message);
+          throw this.tagAtlasWriteError(syncError);
+        }
+      } else {
+        await withTimeout(syncTask, 5000).catch(() => {});
+      }
     }
 
     await this.notifyWrite('CLEAR');
@@ -1547,6 +1756,19 @@ export class MongoDatabase {
     this._connectPromise = this.connectToRealMongo();
   }
 
+  isAtlasConfigured() {
+    const uri = this.normalizeMongoUri(this.uri || process.env.MONGODB_URI || '');
+    if (!uri) return false;
+    if (
+      uri.startsWith('mongodb://localhost') ||
+      uri.startsWith('mongodb://127.0.0.1') ||
+      uri === 'local'
+    ) {
+      return false;
+    }
+    return uri.startsWith('mongodb+srv://') || uri.startsWith('mongodb://');
+  }
+
   async bumpDataVersion() {
     const nextV = Math.max(Date.now(), (this._localVersion || 0) + 1);
     this._localVersion = nextV;
@@ -1556,7 +1778,9 @@ export class MongoDatabase {
 
     try {
       if (this._connectPromise) {
-        await withTimeout(this._connectPromise, 2000).catch(() => {});
+        await withTimeout(this._connectPromise, 2000).catch((err) => {
+          console.warn('[MongoDB Node.js] bumpDataVersion connect warning:', err.message);
+        });
       }
       if (this.metaCollection) {
         await withTimeout(
@@ -1567,9 +1791,11 @@ export class MongoDatabase {
           ),
           2500
         );
+      } else if (this.isAtlasConfigured()) {
+        console.warn('[MongoDB Node.js] bumpDataVersion warning: metaCollection unavailable while Atlas is configured.');
       }
     } catch (err) {
-      console.warn('[MongoDB Node.js] bumpDataVersion notice:', err.message);
+      console.warn('[MongoDB Node.js] bumpDataVersion warning:', err.message);
     }
     return nextV;
   }
